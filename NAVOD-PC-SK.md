@@ -1,6 +1,6 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** OpenUltronu 1.2.1 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.2.2 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
@@ -12,7 +12,7 @@ Ollama zálohu nastavíš graficky priamo v appke (pozri „Nastavenie v appke�
 nižšie), alebo dvojklikom na **`Nastavenie.cmd`** — ten sa po slovensky
 spýta len na 3 veci a zvyšok doplní sám.
 
-**Nové v 1.2.1 — opravy podľa tvojho testu:** kľúč sa v `Nastavenie.cmd`
+**Nové v 1.2.2 — opravy podľa tvojho testu:** kľúč sa v `Nastavenie.cmd`
 aj v appke zadáva normálne — dá sa písať aj vkladať (Ctrl+V) a vedľa
 poľa je oko, ktorým si vložený kľúč skontroluješ. Kontrola kľúča už
 neodmietne dobrý kľúč (overuje sa skutočnou požiadavkou, tak ako appka
@@ -199,3 +199,12 @@ tvoje AI kľúče z PC.
   a reštartuj Ultron; v HUD musí byť vybraná Slovenčina.
 - Logy: `~/.openjarvis/desktop.log` (orb) a `~/.openjarvis/server.log` (server).
   Pri hlásení chyby pošli screenshot a text chyby — bez API kľúča.
+
+## Novinky vo verzii 1.2.2
+
+- **Výber modelu zo zoznamu:** v nastaveniach AI a pripojenia si model vyberieš zo zoznamu skutočných modelov zvoleného poskytovateľa (pri OpenRouteri z jeho živého katalógu aj s cenami a odznakom Zadarmo). Ručné zadanie vlastného modelu zostáva ako možnosť „Vlastný model".
+- **Test modelu aj s časom:** pri modeli aj pri kľúči je tlačidlo Test, ktoré model reálne vyskúša a ukáže výsledok spolu s nameraným časom odpovede (napr. „Funguje · 0,8 s"). Test kľúča overuje kľúč spolu s práve vybraným modelom.
+- **Zmeny platia bez reštartu:** po uložení sa nový poskytovateľ, model aj kľúč nasadia do bežiaceho Ultronu hneď — netreba ho reštartovať.
+- **Len jeden Pilot a bez potvrdzovaní:** v rozhraní zostal jediný Pilot (ten, čo vidí obrazovku). Nepýta sa žiadne áno/nie potvrdenia — ani pri práci na webových stránkach; úlohu vykoná a kroky zapíše do prehľadu. Zastaví sa len na prihlasovacej, heslovej alebo CAPTCHA obrazovke, kde heslá nepíše.
+- **Slovenčina všade:** keď je zapnutá slovenčina, odpovede, hlásenia aj opisy krokov Pilota sú po slovensky — vrátane lokálnej zálohy cez Ollamu. Ak by odpoveď ušla do angličtiny, Ultron sa raz automaticky prepýta po slovensky.
+- **Štartovací výpis modelov:** pri spustení cez Start Ultron sa vypíše, s čím Ultron štartuje — hlavný mozog (poskytovateľ a model), lokálna záloha, vision model pre Pilota, model rozpoznávania reči a hlas.

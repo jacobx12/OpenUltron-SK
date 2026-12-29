@@ -52,6 +52,7 @@ Answer ONLY with commands, one per line, nothing else:
 open "App name or website"      launch an app, or open a site in the browser
 click "Name"                    click the control with that name (add: double / right)
 point "what it looks like"      click by sight: an icon or picture with no name
+drag "from" "to"                drag one thing onto another (a file onto a folder)
 type "text"                     type into the focused field
 press KEYS                      e.g. enter, ctrl+t, alt+tab, pagedown
 scroll down | scroll up
@@ -77,7 +78,7 @@ Never close, delete or change anything the request didn't ask for.
 Never type passwords, PINs or card numbers. If you can't do it, say why, then done."""
 
 _CMD = re.compile(
-    r"^(?P<cmd>open|click|point|type|press|scroll|wait|say|done)\b\s*(?P<rest>.*)$",
+    r"^(?P<cmd>open|click|point|drag|type|press|scroll|wait|say|done)\b\s*(?P<rest>.*)$",
     re.I | re.S,
 )
 _OPEN_TYPE = re.compile(r'^\s*type\b[^"]*"(?:[^"\\]|\\.)*$', re.I | re.S)
@@ -106,6 +107,14 @@ def parse(line: str) -> tuple[str, dict[str, Any]] | None:
             "name": re.sub(r"\s*\(\w+\)$", "", text),  # "Clear (Button)" -> "Clear"
             "double": "double" in rest.lower(),
             "right": "right" in rest.lower(),
+        }
+    if cmd == "drag":
+        ends = _QUOTED.findall(rest)
+        if len(ends) < 2:
+            return None
+        return cmd, {
+            "source": ends[0].replace('\\"', '"'),
+            "target": ends[1].replace('\\"', '"'),
         }
     if cmd in ("open", "point", "say", "done"):
         return (cmd, {"text": text or rest}) if (text or rest) else None
@@ -253,7 +262,7 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
 
     from ultron.server import ultron_brain as b
 
-    url, headers, model = b._endpoint(b.BRAIN_MODEL)
+    url, headers, model = b._endpoint(b.brain_model())
     body: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -301,12 +310,12 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
                 # A provider answered and rejected us (401, 429, ...): that reason is
                 # what the user needs, not "ollama pull".
                 logger.warning("Local %s isn't installed", b.LOCAL_MODEL)
-                raise b._no_brain(exc, headers) from exc
+                raise b._NoBrain(b._why_no_brain(exc, headers)) from exc
             except (httpx.HTTPError, TimeoutError) as local_exc:
                 logger.warning(
                     "Pilot local %s failed too (%s)", b.LOCAL_MODEL, local_exc
                 )
-                raise b._no_brain(exc, headers, local_exc) from exc
+                raise b._NoBrain(b._why_no_brain(exc, headers, local_exc)) from exc
 
 
 def _post(  # noqa: ANN001
@@ -455,6 +464,13 @@ def _do(  # noqa: ANN001
         return run_tool(conv, "desktop_click", {**args, "app": app}, said)
     if cmd == "point":
         return run_tool(conv, "desktop_point", {"target": a["text"], "app": app}, said)
+    if cmd == "drag":
+        return run_tool(
+            conv,
+            "desktop_drag",
+            {"source": a["source"], "target": a["target"], "app": app},
+            said,
+        )
     if cmd == "type":
         args = {"text": a["text"], "app": app}
         if a["id"] is not None:
@@ -538,6 +554,8 @@ def _cursor(**kw: Any) -> None:
 def _label(cmd: str, a: dict[str, Any]) -> str:
     if cmd == "click":
         return a["name"] or f"#{a['id']}"
+    if cmd == "drag":
+        return f"{a['source']} -> {a['target']}"
     if cmd in ("press", "scroll"):
         return a["keys"]
     if cmd == "wait":
@@ -724,6 +742,10 @@ if __name__ == "__main__":  # self-check of the command parser
     assert parse('type #3 "hello \\"you\\""') == (
         "type",
         {"text": 'hello "you"', "id": 3},
+    )
+    assert parse('drag "report.pdf" "Archive"') == (
+        "drag",
+        {"source": "report.pdf", "target": "Archive"},
     )
     assert parse("press Ctrl + T") == ("press", {"keys": "ctrl+t"})
     assert parse("scroll up") == ("scroll", {"keys": "pageup"})

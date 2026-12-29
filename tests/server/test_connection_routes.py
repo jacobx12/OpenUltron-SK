@@ -20,10 +20,19 @@ GMAIL_SECRET = "abcd efgh ijkl mnop"
 
 @pytest.fixture()
 def home(tmp_path, monkeypatch):
+    import os
+
+    # A save syncs the changed values into os.environ (that IS the live
+    # reload), which would leak the provider/model/Slovak settings into
+    # every later test in the process — snapshot and restore the whole
+    # environment so each test here starts from the same air.
+    saved_env = dict(os.environ)
     monkeypatch.setenv("OPENJARVIS_HOME", str(tmp_path))
     # No Ollama in the test environment: say so instead of timing out.
     monkeypatch.setattr(first_run, "ollama_list", lambda url=None: None)
-    return tmp_path
+    yield tmp_path
+    os.environ.clear()
+    os.environ.update(saved_env)
 
 
 @pytest.fixture()
@@ -130,7 +139,12 @@ def test_key_test_reports_the_provider_verdict(client, monkeypatch):
         "/v1/settings/connection/test",
         json={"provider": "nvidia", "api_key": SECRET},
     )
-    assert r.json() == {"ok": True, "detail": "The key works"}
+    body = r.json()
+    assert body["ok"] is True and body["detail"] == "The key works"
+    # The verdict names the model it belongs to, and carries the measured
+    # time of the probe, so a slow model can be told from a fast one.
+    assert body["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert isinstance(body["ms"], int) and body["ms"] >= 0
     # NVIDIA is tested against the recommended model, not the silent default.
     assert seen["model"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
     assert seen["key"] == SECRET
@@ -209,7 +223,10 @@ def test_atlascloud_key_test_uses_its_gateway(client, monkeypatch):
         "/v1/settings/connection/test",
         json={"provider": "atlascloud", "api_key": "atlas-x"},
     )
-    assert r.json() == {"ok": True, "detail": "The key works"}
+    body = r.json()
+    assert body["ok"] is True and body["detail"] == "The key works"
+    assert body["model"] == "openai/gpt-4.1-mini"
+    assert isinstance(body["ms"], int) and body["ms"] >= 0
     assert seen == {
         "base": "https://api.atlascloud.ai/v1",
         "key": "atlas-x",
@@ -217,3 +234,165 @@ def test_atlascloud_key_test_uses_its_gateway(client, monkeypatch):
     }
     r = client.post("/v1/settings/connection/test", json={"provider": "atlascloud"})
     assert r.json()["ok"] is False  # nothing saved, nothing sent
+
+
+# -- the model catalog (1.2.2) ---------------------------------------------------
+
+
+def _fake_get_json(payload):
+    def get_json(url, headers=None):
+        return payload
+
+    return get_json
+
+
+def test_catalog_openrouter_live_free_first_with_prices(client, monkeypatch):
+    payload = {
+        "data": [
+            {"id": "paid/model", "name": "Paid Model",
+             "pricing": {"prompt": "0.000003", "completion": "0.000015"}},
+            {"id": "free/model:free", "name": "Free Model",
+             "pricing": {"prompt": "0", "completion": "0"}},
+            {"id": "zero/model", "name": "Zero Model",
+             "pricing": {"prompt": "0", "completion": "0"}},
+        ]
+    }
+    monkeypatch.setattr(cr, "_get_json", _fake_get_json(payload))
+    monkeypatch.setattr(cr, "_or_cache", {"at": 0.0, "models": []})
+    r = client.get("/v1/settings/connection/models", params={"provider": "openrouter"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["source"] == "live"
+    ids = [m["id"] for m in body["models"]]
+    assert ids[0].endswith(":free") and "paid/model" in ids  # free ones first
+    paid = next(m for m in body["models"] if m["id"] == "paid/model")
+    assert paid["free"] is False
+    assert paid["price_label"] == "$3 / $15 per 1M tokens"
+    free = next(m for m in body["models"] if m["id"] == "free/model:free")
+    assert free["free"] is True and free["name"] == "Free Model"
+
+
+def test_catalog_openrouter_offline_reports_none(client, monkeypatch):
+    monkeypatch.setattr(cr, "_get_json", lambda url, headers=None: None)
+    monkeypatch.setattr(cr, "_or_cache", {"at": 0.0, "models": []})
+    body = client.get(
+        "/v1/settings/connection/models", params={"provider": "openrouter"}
+    ).json()
+    assert body == {"provider": "openrouter", "source": "none", "models": []}
+
+
+def test_catalog_nvidia_known_list_super_vl_first(client):
+    body = client.get(
+        "/v1/settings/connection/models", params={"provider": "nvidia"}
+    ).json()
+    assert body["source"] == "known"
+    assert body["models"][0]["id"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert all(m["free"] is True for m in body["models"])  # NVIDIA's tier is free
+
+
+def test_catalog_live_list_with_a_saved_key(client, monkeypatch):
+    first_run.write_keys({"OPENAI_API_KEY": "sk-test-123456"})
+    seen = {}
+
+    def fake_fetch(base, key, claude=False):
+        seen.update(base=base, key=key)
+        return ["gpt-6-luna", "gpt-6-mini"]
+
+    monkeypatch.setattr(cr, "_fetch_model_ids", fake_fetch)
+    body = client.get(
+        "/v1/settings/connection/models", params={"provider": "openai"}
+    ).json()
+    assert body["source"] == "live"
+    assert [m["id"] for m in body["models"]] == ["gpt-6-luna", "gpt-6-mini"]
+    assert seen["key"] == "sk-test-123456"
+
+
+def test_catalog_unknown_provider_is_422(client):
+    r = client.get("/v1/settings/connection/models", params={"provider": "bogus"})
+    assert r.status_code == 422
+
+
+# -- live apply (1.2.2): a save reaches the running brain -------------------------
+
+
+def test_save_reports_what_still_needs_a_restart(client):
+    r = client.post("/v1/settings/connection", json={"provider": "nvidia"})
+    assert r.json()["restart_needed_for"] == []
+    r = client.post("/v1/settings/connection", json={"slovak": True})
+    assert r.json()["restart_needed_for"] == ["voice"]  # ears + voice live in the orb
+    r = client.post("/v1/settings/connection", json={"provider": "openrouter"})
+    assert r.json()["restart_needed_for"] == []
+
+
+def test_saved_provider_and_model_are_live_in_the_brain(client, monkeypatch):
+    """The brain reads provider/model from the environment on every request,
+    so after a save the very next _endpoint call uses the new pair — this is
+    the reload the page promises, proven against the real brain module."""
+    from ultron.server import ultron_brain as brain
+
+    monkeypatch.setenv("ULTRON_PROVIDER", "openrouter")
+    monkeypatch.setenv("ULTRON_BRAIN_MODEL", "some/old-model")
+    client.post(
+        "/v1/settings/connection",
+        json={
+            "provider": "nvidia",
+            "api_key": SECRET,
+            "brain_model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        },
+    )
+    import os
+
+    assert os.environ["ULTRON_PROVIDER"] == "nvidia"
+    assert brain.brain_model() == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    url, headers, model = brain._endpoint(brain.brain_model())
+    assert url.startswith("https://integrate.api.nvidia.com")
+    assert headers["Authorization"] == f"Bearer {SECRET}"
+    assert model == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+
+
+def test_brain_resolvers_follow_the_environment(monkeypatch):
+    from ultron.server import ultron_brain as brain
+
+    monkeypatch.setenv("ULTRON_BRAIN_MODEL", "x/y")
+    monkeypatch.setenv("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:4b")
+    assert brain.brain_model() == "x/y"
+    assert brain.local_model() == "qwen3.5:4b"
+    monkeypatch.setenv("ULTRON_BRAIN_MODEL", "  ")
+    assert brain.brain_model() == brain.BRAIN_MODEL  # blank falls back
+
+
+def test_model_test_names_the_model_and_times_it(client, monkeypatch):
+    monkeypatch.setattr(first_run, "check_key", lambda *a, **k: True)
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "openrouter", "api_key": "sk-or-x",
+              "model": "nvidia/nemotron-3.5-super-vl:free"},
+    )
+    body = r.json()
+    assert body["ok"] is True
+    assert body["model"] == "nvidia/nemotron-3.5-super-vl:free"
+    assert isinstance(body["ms"], int)
+
+
+def test_claude_test_probes_the_model_with_a_message(client, monkeypatch):
+    seen = {}
+
+    class R:
+        is_success = True
+        status_code = 200
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen.update(url=url, headers=headers, json=json)
+        return R()
+
+    monkeypatch.setattr(cr.httpx, "post", fake_post)
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "claude", "api_key": "sk-ant-x",
+              "model": "claude-haiku-5-5"},
+    )
+    assert r.json()["ok"] is True
+    assert seen["url"].endswith("/messages")
+    assert seen["json"]["model"] == "claude-haiku-5-5"
+    assert seen["json"]["max_tokens"] == 1
+    assert seen["headers"]["x-api-key"] == "sk-ant-x"

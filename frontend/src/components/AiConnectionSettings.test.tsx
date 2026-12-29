@@ -159,3 +159,69 @@ describe('connection settings API', () => {
     expect(catalog['x/no-price']).toBeUndefined();
   });
 });
+
+describe('connection catalog and live apply (PC 1.2.2)', () => {
+  it('reads the provider model catalog from the server', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        provider: 'nvidia',
+        source: 'known',
+        models: [
+          {
+            id: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+            name: 'Nemotron 3.5 Super VL — vision, recommended',
+            free: true,
+            price_label: '',
+          },
+        ],
+      }),
+    );
+    const { getConnectionModels } = await import('../lib/api');
+    const catalog = await getConnectionModels('nvidia');
+    expect(String(fetchMock.mock.calls[0][0])).toContain(
+      '/v1/settings/connection/models?provider=nvidia',
+    );
+    expect(catalog.source).toBe('known');
+    expect(catalog.models[0].free).toBe(true);
+  });
+
+  it('a key test returns the model it belongs to and its measured time', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        ok: true,
+        detail: 'The key works',
+        model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+        ms: 812,
+      }),
+    );
+    const { testConnectionKey } = await import('../lib/api');
+    const r = await testConnectionKey({
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    });
+    expect(r.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+    expect(r.ms).toBe(812);
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.model).toBe('nvidia/nemotron-3.5-super-vl-120b-a12b');
+  });
+
+  it('reloads the cloud engine after a save — and never throws', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ reloaded: true }));
+    const { reloadCloudEngine } = await import('../lib/api');
+    await expect(reloadCloudEngine()).resolves.toBe(true);
+    expect(String(fetchMock.mock.calls[0][0])).toContain('/v1/cloud/reload');
+    expect(fetchMock.mock.calls[0][1]?.method).toBe('POST');
+
+    fetchMock.mockRejectedValue(new Error('server down'));
+    await expect(reloadCloudEngine()).resolves.toBe(false);
+  });
+
+  it('the save result carries what still needs a restart', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ ...STATE, restart_needed_for: ['voice'] }),
+    );
+    const { saveConnectionSettings } = await import('../lib/api');
+    const saved = await saveConnectionSettings({ slovak: true });
+    expect(saved.restart_needed_for).toEqual(['voice']);
+  });
+});

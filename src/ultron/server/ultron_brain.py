@@ -13,7 +13,6 @@ import email
 import imaplib
 import json
 import logging
-import math
 import os
 import re
 import smtplib
@@ -58,6 +57,16 @@ CLOUD_MODEL = (
 # ponytail: measured 2026-12-15 on replayed real requests: Nemotron Super only *said* it
 # was acting, MiniMax M3.1 acted right but took ~60 s a command. The combo stays.
 BRAIN_MODEL = os.environ.get("ULTRON_BRAIN_MODEL", CLOUD_MODEL)
+
+
+def brain_model() -> str:
+    """The model the brain thinks with, read live on every request.
+
+    ULTRON_BRAIN_MODEL can be rewritten while the server runs (the Settings
+    page saves it), and the next request must think with the new model — no
+    restart. BRAIN_MODEL above stays the value captured at start, as the
+    fallback when the variable is unset or blank."""
+    return os.environ.get("ULTRON_BRAIN_MODEL", "").strip() or BRAIN_MODEL
 # Any OpenAI-compatible provider instead of OmniRoute: ULTRON_PROVIDER=gemini and its
 # key in ~/.openjarvis/cloud-keys.env (ULTRON_BRAIN_MODEL picks another model).
 # ponytail: one provider at a time; failover across providers is OmniRoute's job (#50).
@@ -92,14 +101,10 @@ SPARE_MODELS = {"gemini-3.8-flash": "gemini-3.5-flash-lite"}
 
 
 def _spare_model(url: str, model_id: str, exc: Exception) -> str:
-    """Google's lighter model when this one can't answer right now, else "".
-    An empty answer counts as busy: the lighter model may still answer, and many
-    people have no local model to fall back on."""
+    """Google's lighter model when this one can't answer right now, else ""."""
     if urlparse(url).hostname != "generativelanguage.googleapis.com":
         return ""
-    if isinstance(exc, EmptyAnswer):
-        busy = True
-    elif isinstance(exc, httpx.HTTPStatusError):
+    if isinstance(exc, httpx.HTTPStatusError):
         busy = exc.response.status_code in (429, 500, 502, 503, 504)
     else:
         busy = isinstance(
@@ -108,50 +113,15 @@ def _spare_model(url: str, model_id: str, exc: Exception) -> str:
     return SPARE_MODELS.get(model_id, "") if busy else ""
 
 
-# Direct providers that take reasoning_effort (tested 2026-12-21: without "none",
-# NVIDIA's Nemotron thought for 17 s, used the whole token limit and said nothing).
-_ACCEPT_REASONING_EFFORT = ("integrate.api.nvidia.com", "openrouter.ai")
-
-
-# OpenRouter models that answered 400 to reasoning_effort: asked again without it,
-# and not sent it again while Ultron runs, so later messages cost one request.
-_REASONING_EFFORT_REFUSED_MODELS: set[str] = set()
-
-
-def _accepts_reasoning_effort(
-    url: str, headers: dict[str, str], model: str = ""
-) -> bool:
+def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
     """Whether the endpoint understands ``reasoning_effort: "none"``.
 
     OmniRoute's combos accept it. Among direct providers, NVIDIA's hosted
     Nemotron models need it: without it they spend the token budget on hidden
-    reasoning and return empty content. OpenRouter passes it on to its models,
-    except those that already refused it. Other providers differ, so keep
+    reasoning and return empty content. Other providers differ, so keep
     omitting it there.
     """
-    if model in _REASONING_EFFORT_REFUSED_MODELS:
-        return False
-    return not headers or any(host in url for host in _ACCEPT_REASONING_EFFORT)
-
-
-def _refuses_reasoning_effort(url: str, response: httpx.Response) -> bool:
-    """Whether OpenRouter answered 400 because the model won't take reasoning_effort.
-    A streamed response must be read first."""
-    return (
-        "openrouter.ai" in url
-        and response.status_code == 400
-        and "reasoning" in response.text.lower()
-    )
-
-
-def _mark_reasoning_effort_refused(model: str) -> None:
-    """Send *model* no reasoning_effort from now on."""
-    _REASONING_EFFORT_REFUSED_MODELS.add(model)
-    logger.warning("%s refused reasoning_effort; asking again without it", model)
-
-
-class _ReasoningEffortRefused(Exception):
-    """A stream was refused for reasoning_effort: ask again without it."""
+    return not headers or "integrate.api.nvidia.com" in url
 
 
 def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
@@ -178,6 +148,13 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
 
 LOCAL_URL = ollama_host()
 LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
+
+
+def local_model() -> str:
+    """The Ollama fallback model, read live like brain_model(): a Settings
+    save changes OMNIROUTE_LOCAL_FALLBACK in the environment, and the next
+    fallback must use the newly picked model without a restart."""
+    return os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "").strip() or LOCAL_MODEL
 
 # The yes and no words come from the language packs (src/ultron/languages).
 _YES = re.compile(
@@ -748,7 +725,9 @@ def _bugbounty_enabled() -> bool:
 def _guard_prompt() -> str:
     reply_language = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip()
     language = (
-        f" Always reply in {reply_language}, whatever language the request is in."
+        f" Always reply only in {reply_language}, whatever language the request"
+        " is in — every sentence, even a one-line answer or an apology. Never"
+        " mix in another language."
         if reply_language
         else ""
     )
@@ -845,7 +824,7 @@ _OMNIROUTE_DOWN_UNTIL = 0.0
 
 def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
     return {
-        "model": LOCAL_MODEL,
+        "model": local_model(),
         "messages": [
             {"role": m["role"], "content": m.get("content") or ""}
             for m in messages
@@ -878,22 +857,11 @@ def _skip_dead_omniroute(url: str, headers: dict[str, str]) -> bool:
 
 
 class _NoBrain(httpx.ConnectError):
-    """Neither the cloud nor the local model answered; the text is for the user.
-
-    setup: only the setup command fixes it, so a bug report would not help."""
-
-    setup = False
+    """Neither the cloud nor the local model answered; the text is for the user."""
 
 
 class _NoLocalModel(_NoBrain):
     """Ollama is running, but LOCAL_MODEL was never pulled."""
-
-    setup = True
-
-
-class EmptyAnswer(Exception):
-    """The model ended without text or a tool call (e.g. it spent every token
-    thinking): a failure, so the next model or the local one takes over."""
 
 
 # Which ear answered last, and why it changed. A mode that quietly moves — a dead key,
@@ -923,14 +891,14 @@ def _say_route(mode: str, why: str = "") -> None:
 def _local_too_slow() -> _NoBrain:
     """The first answer loads the model from disk: a slow PC can run out of time."""
     return _NoBrain(
-        f"My offline model ({LOCAL_MODEL}) took too long to answer. Try again in a "
+        f"My offline model ({local_model()}) took too long to answer. Try again in a "
         "moment."
     )
 
 
 def _local_off() -> _NoBrain:
     return _NoBrain(
-        f"My offline model ({LOCAL_MODEL}) can't answer: Ollama isn't running."
+        f"My offline model ({local_model()}) can't answer: Ollama isn't running."
     )
 
 
@@ -942,18 +910,98 @@ def _check_local(r: httpx.Response) -> None:
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 404:
             said = r.read().decode(errors="replace")
-            logger.warning("Ollama, %s: %s", LOCAL_MODEL, redact(said[:400]))
+            logger.warning("Ollama, %s: %s", local_model(), redact(said[:400]))
             why = (
                 "it needs more memory than is free."
                 if "memory" in said
                 else f"Ollama gave error {exc.response.status_code}."
             )
             raise _NoBrain(
-                f"My offline model ({LOCAL_MODEL}) can't answer: {why}"
+                f"My offline model ({local_model()}) can't answer: {why}"
             ) from exc
         raise _NoLocalModel(
-            f"My offline model isn't installed. Run: ollama pull {LOCAL_MODEL}"
+            f"My offline model isn't installed. Run: ollama pull {local_model()}"
         ) from exc
+
+
+# -- Slovak answers, enforced ------------------------------------------------
+# With ULTRON_REPLY_LANGUAGE=Slovak the guard prompt already orders Slovak
+# only; small models (above all the local Ollama fallback) still slip into
+# English. The net: an answer that comes out mostly English is asked for
+# once more with a Slovak reminder — one retry, then whatever there is
+# stands. Detection is deliberately conservative (enough words, several
+# English function words, clearly more English than Slovak evidence), so
+# short answers, names and code never trigger it.
+
+_SK_REMINDER = "Odpovedz po slovensky — celú odpoveď, len po slovensky."
+_SK_CHARS = "ľščťžýáíéäôňďú"
+_EN_WORDS = {
+    "the", "and", "are", "was", "were", "you", "your", "this", "that",
+    "with", "for", "have", "has", "not", "but", "can", "could", "would",
+    "should", "what", "when", "how", "why", "don't", "can't", "couldn't",
+    "wouldn't", "i'm", "it's", "there", "here", "just", "only", "also",
+    "from", "about", "they", "them", "then", "than", "out", "all", "any",
+    "i", "it", "so", "do", "does", "did", "will", "shall", "may", "might",
+    "must", "been", "being", "am", "is",
+}
+_SK_WORDS = {
+    "je", "sa", "na", "vo", "že", "nie", "som", "sme", "ste", "ako",
+    "toto", "ten", "zo", "do", "po", "pri", "pre", "ale", "alebo", "ak",
+    "keď", "už", "ešte", "len", "aj", "by", "ma", "mi", "mu", "jej",
+    "ich", "náš", "tvoj", "môj", "áno", "nič", "tak", "čo", "tým",
+    "povedz", "urob", "otvor", "ďakujem", "prosím", "nemohol", "zistiť",
+}
+
+
+def _reply_is_slovak() -> bool:
+    return os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip().lower() in (
+        "slovak",
+        "slovenčina",
+        "slovencina",
+        "sk",
+    )
+
+
+def _looks_english(text: str) -> bool:
+    """Mostly-English prose? Conservative on purpose — see the note above."""
+    words = re.findall(r"[^\W\d_]+", (text or "").lower())
+    if len(words) < 8:
+        return False
+    en = sum(1 for w in words if w in _EN_WORDS)
+    sk = sum(1 for w in words if w in _SK_WORDS) + 2 * sum(
+        1 for w in words if any(c in _SK_CHARS for c in w)
+    )
+    return en >= 4 and en > sk + 2
+
+
+def _needs_slovak_retry(content: str) -> bool:
+    return _reply_is_slovak() and _looks_english(content or "")
+
+
+def _slovak_retry_cloud(
+    url: str, headers: dict[str, str], body: dict[str, Any], message: dict[str, Any]
+) -> dict[str, Any]:
+    """Ask the cloud once more when its answer ignored the Slovak setting.
+    Any failure (or a tool call, which is not prose) keeps the first answer."""
+    content = message.get("content") or ""
+    if message.get("tool_calls") or not _needs_slovak_retry(content):
+        return message
+    again = {
+        **body,
+        "messages": [
+            *body["messages"],
+            {"role": "assistant", "content": content},
+            {"role": "user", "content": _SK_REMINDER},
+        ],
+    }
+    try:
+        r = httpx.post(
+            url, json=again, headers=headers, timeout=httpx.Timeout(60, connect=2.0)
+        )
+        r.raise_for_status()
+        return r.json()["choices"][0]["message"]
+    except Exception:  # noqa: BLE001 - one try only; the first answer stands
+        return message
 
 
 def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
@@ -969,8 +1017,29 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     except _UNREACHABLE as exc:
         raise _local_off() from exc
     _check_local(r)
-    _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
+    _BRAIN.update(model=local_model(), ms=int((time.time() - t) * 1000))
     content = (r.json().get("message") or {}).get("content") or ""
+    if _needs_slovak_retry(content):
+        # The small local model ignored the Slovak instruction: ask it once
+        # more, with the reminder as the last word. One try only — whatever
+        # comes back (or nothing) ends it, the first answer stands otherwise.
+        again = [
+            *messages,
+            {"role": "assistant", "content": content},
+            {"role": "user", "content": _SK_REMINDER},
+        ]
+        try:
+            r2 = httpx.post(
+                f"{LOCAL_URL}/api/chat",
+                json=_local_payload(again, stream=False),
+                timeout=httpx.Timeout(120, connect=2.0),
+            )
+            _check_local(r2)
+            retried = (r2.json().get("message") or {}).get("content") or ""
+            if retried:
+                content = retried
+        except Exception:  # noqa: BLE001 - a failed retry keeps the first answer
+            pass
     return {"role": "assistant", "content": content}
 
 
@@ -997,7 +1066,7 @@ def _local_stream(messages: list[dict[str, Any]]):
                 if delta:
                     if not marked:
                         _BRAIN.update(
-                            model=LOCAL_MODEL, ms=int((time.time() - t) * 1000)
+                            model=local_model(), ms=int((time.time() - t) * 1000)
                         )
                         marked = True
                     content += delta
@@ -1013,7 +1082,7 @@ def _local_stream(messages: list[dict[str, Any]]):
     except _UNREACHABLE as exc:
         raise _local_off() from exc
     if not marked:
-        _BRAIN.update(model=LOCAL_MODEL, ms=int((time.time() - t) * 1000))
+        _BRAIN.update(model=local_model(), ms=int((time.time() - t) * 1000))
     return {"role": "assistant", "content": content}
 
 
@@ -1031,28 +1100,22 @@ def _chat(
         "messages": _signed(url, _unsigned(messages)),
         "max_tokens": 700,
     }
-    if _accepts_reasoning_effort(url, headers, model):
+    if _accepts_reasoning_effort(url, headers):
         body["reasoning_effort"] = "none"
     if tools:
         body["tools"] = _tools()
     try:
         t = time.time()
-        timeout = httpx.Timeout(60, connect=2.0)
-        r = httpx.post(url, json=body, headers=headers, timeout=timeout)
-        if "reasoning_effort" in body and _refuses_reasoning_effort(url, r):
-            _mark_reasoning_effort_refused(model)
-            del body["reasoning_effort"]
-            r = httpx.post(url, json=body, headers=headers, timeout=timeout)
+        r = httpx.post(
+            url, json=body, headers=headers, timeout=httpx.Timeout(60, connect=2.0)
+        )
         r.raise_for_status()
         if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
             _OMNIROUTE_DOWN_UNTIL = 0.0
         data = r.json()
         _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
-        message = data["choices"][0]["message"]
-        if not (message.get("content") or "").strip() and not message.get("tool_calls"):
-            raise EmptyAnswer(model)
         _say_route("cloud")
-        return message
+        return _slovak_retry_cloud(url, headers, body, data["choices"][0]["message"])
     except Exception as exc:
         if (
             not headers
@@ -1063,7 +1126,7 @@ def _chat(
         if other := _spare_model(url, model, exc):
             logger.warning("%s failed (%s); asking %s", model, exc, other)
             return _chat(messages, tools, other)
-        _say_route("local", f"cloud failed ({exc}); {LOCAL_MODEL} without tools")
+        _say_route("local", f"cloud failed ({exc}); {local_model()} without tools")
         return _local(messages)
 
 
@@ -1135,8 +1198,6 @@ def _why_no_brain(
             f"My AI provider {who} didn't accept the key. Check it in "
             "cloud-keys.env and restart me."
         )
-    if isinstance(exc, EmptyAnswer):
-        return f"My AI provider {who} sent an empty answer. Try asking again."
     if status == 429:
         return f"I've reached my AI provider's usage limit on {who}. Try again later."
     if status >= 500:
@@ -1163,28 +1224,10 @@ def _why_no_brain(
     )
 
 
-def _no_brain(
-    exc: Exception, headers: dict[str, str], local: Exception | None = None
-) -> _NoBrain:
-    """The _NoBrain for a cloud failure, marked when only setup can fix it: no key,
-    a refused key, or an OmniRoute with no AI set up (see _why_no_brain)."""
-    status = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else 0
-    out = _NoBrain(_why_no_brain(exc, headers, local))
-    out.setup = (
-        headers.get("Authorization", "").strip() == "Bearer"
-        or bool(status and key_refused(exc.response))
-        or (
-            _provider_label() == "OmniRoute"
-            and (status in (400, 404) or isinstance(exc, _UNREACHABLE))
-        )
-    )
-    return out
-
-
 def _chat_stream(  # -> Generator[str, None, dict]
     messages: list[dict[str, Any]],
     own_browser: bool = True,
-    model: str = BRAIN_MODEL,
+    model: str | None = None,
     effort: str | None = None,
     waits: tuple[int, ...] = (1, 2),
     local_down: bool = False,
@@ -1194,8 +1237,11 @@ def _chat_stream(  # -> Generator[str, None, dict]
     message (content + tool_calls). The combo, then the local model, if it fails first.
     A busy provider is asked again, after each of `waits` seconds, only when neither
     answers: silence is worse than a backup model. `spare`: `model` is already the
-    provider's lighter one (SPARE_MODELS)."""
+    provider's lighter one (SPARE_MODELS). No `model` means the brain's current
+    one, read live (brain_model()) so a Settings save applies at once."""
     global _OMNIROUTE_DOWN_UNTIL
+    if model is None:
+        model = brain_model()
     url, headers, model_id = _endpoint(model)
     if _skip_dead_omniroute(url, headers):
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
@@ -1211,7 +1257,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
         "stream": True,
         "tools": _tools(own_browser),
     }
-    if not _accepts_reasoning_effort(url, headers, model_id):
+    if not _accepts_reasoning_effort(url, headers):
         # a provider directly: some reject reasoning_effort
         body.pop("reasoning_effort")
         # OpenAI's GPT-6 and Claude's new models refuse a temperature
@@ -1231,11 +1277,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
                 r.raise_for_status()
             except httpx.HTTPStatusError as bad:
                 if bad.response.status_code == 400:  # what was wrong with the request
-                    error_text = r.read().decode()
-                    if "reasoning_effort" in body and _refuses_reasoning_effort(url, r):
-                        _mark_reasoning_effort_refused(model_id)
-                        raise _ReasoningEffortRefused(model_id) from bad
-                    logger.warning("%s: %s", model_id, redact(error_text[:400]))
+                    logger.warning("%s: %s", model_id, redact(r.read().decode()[:400]))
                 raise
             if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
                 _OMNIROUTE_DOWN_UNTIL = 0.0
@@ -1277,15 +1319,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
                         slot["function"]["name"] or fn.get("name") or ""
                     )
                     slot["function"]["arguments"] += fn.get("arguments") or ""
-        if not content.strip() and not calls:
-            raise EmptyAnswer(model_id)  # nothing was sent: another model may answer
     except Exception as exc:
-        if isinstance(exc, _ReasoningEffortRefused):  # nothing sent yet: once more
-            return (
-                yield from _chat_stream(
-                    messages, own_browser, model, effort, waits, local_down, spare=spare
-                )
-            )
         if content or calls:
             raise
         if model != CLOUD_MODEL and not spare:
@@ -1316,12 +1350,12 @@ def _chat_stream(  # -> Generator[str, None, dict]
             )
         local_exc = None
         if not local_down:
-            _say_route("local", f"cloud failed ({exc}); {LOCAL_MODEL} without tools")
+            _say_route("local", f"cloud failed ({exc}); {local_model()} without tools")
             try:
                 return (yield from _local_stream(messages))
             except _NoLocalModel:
                 _say_route(
-                    "none", f"cloud failed ({exc}) and {LOCAL_MODEL} isn't pulled"
+                    "none", f"cloud failed ({exc}) and {local_model()} isn't pulled"
                 )
                 # OmniRoute isn't running (an offline setup): the missing model is
                 # the problem to fix. Otherwise the cloud's own error says more.
@@ -1333,7 +1367,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
                 local_exc = failed
                 _say_route(
                     "none",
-                    f"cloud failed ({exc}) and local {LOCAL_MODEL} didn't answer",
+                    f"cloud failed ({exc}) and local {local_model()} didn't answer",
                 )
         # Nothing answered. OmniRoute (with a key or not) retries by itself.
         busy = isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)) or (
@@ -1354,7 +1388,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
                     spare=spare,
                 )
             )
-        raise _no_brain(exc, headers, local_exc) from exc
+        raise _NoBrain(_why_no_brain(exc, headers, local_exc)) from exc
     return {
         "role": "assistant",
         "content": content,
@@ -1740,22 +1774,64 @@ def _pilot(on: bool) -> str:
     return pilot_mode.set_on(on)
 
 
+def _pilot_pc(on: bool, sk: bool = False) -> str:
+    sk = sk or _reply_is_slovak()  # Slovak on means Slovak here too
+    if on and not desktop_control_enabled():
+        return (
+            "Pilot PC potrebuje ovládanie počítača, ktoré je tu vypnuté alebo nie je na Windowse."
+            if sk
+            else "Pilot PC needs desktop control, which is off or not on Windows here."
+        )
+    from ultron.server import pilot_pc
+
+    return pilot_pc.set_on(on, sk)
+
+
+def _pilot_pc_speed(word: str, sk: bool = False) -> str:
+    from ultron.server import pilot_pc
+
+    return pilot_pc.set_speed(word, sk or _reply_is_slovak())
+
+
 _INSTANT: list[tuple[re.Pattern[str], Any]] = [
+    # There is only one Pilot now: the by-sight Pilot PC. Every "pilot"
+    # command, English or Slovak, switches it; the classic pilot_mode
+    # module stays in the repo dormant, with no voice or HUD entry point.
     (
         re.compile(
             r"(please )?(exit|close|stop|end|leave|turn off|switch off|quit) "
             r"(the )?pilot( mode)?( please)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot(False),
+        lambda m: _pilot_pc(False),
     ),
     (
         re.compile(
             r"(please )?((open|start|turn on|switch to|go to|enter) )?(the )?"
-            r"pilot mode( on)?( please)?[.!]?",
+            r"pilot( mode)?( on)?( please)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot(True),
+        lambda m: _pilot_pc(True),
+    ),
+    (
+        re.compile(
+            r"(please )?(exit|close|stop|end|leave|turn off|switch off) "
+            r"(the )?pilot pc( mode)?( please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _pilot_pc(False),
+    ),
+    (
+        re.compile(
+            r"(please )?((open|start|turn on|switch to|go to|enter) )?(the )?"
+            r"pilot pc( mode)?( on)?( please)?[.!]?",
+            re.I,
+        ),
+        lambda m: _pilot_pc(True),
+    ),
+    (
+        re.compile(r"(pilot pc|mouse) (speed )?(faster|slower|fast|slow|deliberate|balanced|normal)[.!]?", re.I),
+        lambda m: _pilot_pc_speed(m.group(3)),
     ),
     (
         re.compile(
@@ -1792,13 +1868,10 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     (
         # "what tests would you run on yourself?": describe them, don't start them
-        # "what regression tests do you run?", "list your self tests"
         re.compile(
             r"(?!.*\b(progress|status|result|done|report|percent)\b)"
             r"(?=.*\b(what|which|list|explain|describe)\b)"
-            r"(?=.*\b(regression|self.?test|tests?|checks?)\b)"
-            r"(?=.*\b(yourself|upon you|on you|your( own)?|you (run|check|would)|self.?test)\b)"
-            r".{5,300}",
+            r"(?=.*\b(regression|tests?|checks?)\b).{5,300}",
             re.I | re.S,
         ),
         lambda m: ("self_dev", {"action": "list"}),
@@ -1838,7 +1911,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         re.compile(
             r"(?=.*\b(inside( of)? you|into you|(to|in|for) (yourself|you)|your( own)? code"
             r"|(modify|upgrade|improve) yourself|((the|your|ultron('s)?) )?(desktop app|hud"
-            r"|browser (ui|app|version))|(your|ultron('s)?) (ui|interface|app))\b)"
+            r"|browser (ui|app|version))|(the|your|ultron('s)?) (ui|interface|app))\b)"
             r"(?=.*\b(want|add|build|make|give|implement|feature|change)\b).{10,500}",
             re.I | re.S,
         ),
@@ -1982,15 +2055,11 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
         lambda m: ("read_screen", {"question": "What is on this screen?"}),
     ),
     (
-        # A short request for the humanoid look ("change to humanoid", "humanoid mode", "turn off
-        # sentinel", "back to the orb"); questions and "a human version of this email" go to the model.
+        # Any short request naming the humanoid look ("change to humanoid", "humanoid version please",
+        # "turn off sentinel", "back to the orb"); questions about it go to the model.
         re.compile(
             r"(?!.*\b(what|why|how|who|when|is|are|does|do|can|explain|tell me about)\b)"
-            r"(?=.*\b(sentinel|humanoid|hologram|orb|human (form|version(?! (of|for)\b)|mode|look|avatar))\b)"
-            r"(?=.*(\b(switch|change|show|turn|go|be|become|back|activate|enable|disable|use|bring|swap|toggle|hide)\b"
-            r"|\b(sentinel|humanoid|hologram|orb) (mode|look|form|version|avatar)\b"
-            r"|\bhuman (mode|look|form|avatar)\b"
-            r"|^\W*((ultron|please) )*(the )?(sentinel|humanoid|hologram|orb)\W*$)).{0,70}",
+            r"(?=.*\b(sentinel|humanoid|hologram|human (form|version|mode|look|avatar)|orb)\b).{0,70}",
             re.I,
         ),
         lambda m: (
@@ -2010,19 +2079,45 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     # Slovak instant commands (with or without diacritics), additive: the English
     # patterns above are unchanged. Anything longer still goes to the model.
+    # "Pilota" here is the one Pilot there is — the by-sight Pilot PC.
     (
         re.compile(
             r"(prosím |prosim )?(vypni|zavri|ukonči|ukonci|zastav) (režim |rezim )?pilot(a| mode)?( prosím| prosim)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot(False),
+        lambda m: _pilot_pc(False, sk=True),
     ),
     (
         re.compile(
             r"(prosím |prosim )?(zapni|otvor|spusti|zapnúť|zapnut)? ?(režim |rezim )?pilot(a| mode)?( prosím| prosim)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot(True),
+        lambda m: _pilot_pc(True, sk=True),
+    ),
+    (
+        re.compile(
+            r"(prosím |prosim )?(vypni|zavri|ukonči|ukonci|zastav) (režim |rezim )?pilot pc( prosím| prosim)?[.!]?",
+            re.I,
+        ),
+        lambda m: _pilot_pc(False, sk=True),
+    ),
+    (
+        re.compile(
+            r"(prosím |prosim )?(zapni|otvor|spusti|zapnúť|zapnut)? ?(režim |rezim )?pilot pc( prosím| prosim)?[.!]?",
+            re.I,
+        ),
+        lambda m: _pilot_pc(True, sk=True),
+    ),
+    (
+        re.compile(
+            r"(prosím |prosim )?(ovládaj|ovladaj)( môj| moj)? (počítač|pocitac)( prosím| prosim)?[.!]?",
+            re.I,
+        ),
+        lambda m: _pilot_pc(True, sk=True),
+    ),
+    (
+        re.compile(r"(pilot pc|myš|mys) (pomaly|rýchlo|rychlo|normálne|normalne)[.!]?", re.I),
+        lambda m: _pilot_pc_speed(m.group(2), sk=True),
     ),
     (
         re.compile(
@@ -2466,6 +2561,18 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         yield from pilot_mode.run(conv, last)
         return
 
+    from ultron.server import pilot_pc
+
+    # Pilot PC drives by sight (whole-screen screenshots) when it is the mode
+    # switched on; the UIA Pilot above keeps precedence if both are on.
+    if (
+        pilot_pc.active()
+        and desktop_control_enabled()
+        and pilot_mode.is_a_request(last) is not False
+    ):
+        yield from pilot_pc.run_pc(conv, last)
+        return
+
     from ultron.server import assistant_tools
 
     facts = assistant_tools.memory_facts()
@@ -2789,23 +2896,15 @@ def _check(request: Request, json_body: bool = False) -> None:
     GETs carry no Origin, so this is what keeps it from reading the action
     log, reminders or app usage.
     """
+    origin = request.headers.get("origin")
+    if origin is not None and origin not in _ALLOWED_ORIGINS:
+        raise HTTPException(status_code=403, detail="Origin not allowed")
     from ultron import owner_lock, phone_link
 
-    origin = request.headers.get("origin")
-    local = phone_link.is_local(request.headers)
-    phone = not local and phone_link.verify(request.headers.get(phone_link.HEADER))
-    # The phone's web app comes from this PC's own ts.net address.
-    web_app = phone and phone_link.phone_origin_allowed(
-        origin,
-        request.headers.get("host"),
-        relayed=phone_link.host_of(request.headers.get("host"))
-        in phone_link.LOCAL_HOSTS,
-    )
-    if origin is not None and origin not in _ALLOWED_ORIGINS and not web_app:
-        raise HTTPException(status_code=403, detail="Origin not allowed")
-
     # Off this PC: only the paired phone (Tailscale), carrying its key.
-    if not local and not phone:
+    if not phone_link.is_local(request.headers) and not phone_link.verify(
+        request.headers.get(phone_link.HEADER)
+    ):
         raise HTTPException(status_code=403, detail="Host not allowed")
 
     owner_lock.owner_ok.set(owner_lock.verify(request.headers.get("x-ultron-owner")))
@@ -2909,10 +3008,10 @@ def _wiring() -> tuple[str, str]:
     Describing a failure must never fail itself, so a bad configuration gives a
     blank URL here rather than a second exception."""
     try:
-        url, _headers, model = _endpoint(BRAIN_MODEL)
+        url, _headers, model = _endpoint(brain_model())
         return url, model
     except Exception:
-        return "", BRAIN_MODEL
+        return "", brain_model()
 
 
 def _error_status(exc: BaseException) -> int:
@@ -2948,11 +3047,11 @@ def _explain_brain_error(exc: Exception) -> dict[str, Any]:
     )
     steps = ["uv run ultron doctor --try", "Desktop Services log: desktop-services.log"]
     if isinstance(exc, _NoBrain):
-        cause = "setup" if exc.setup else "no-brain"
+        cause = "no-brain"
         message = str(exc)
         steps = [SETUP_HINT, "uv run ultron doctor"]
     elif status in (401, 403):
-        cause = "setup"
+        cause = "auth"
         message = (
             "My AI provider didn't accept the key. Check it in cloud-keys.env "
             "and restart me."
@@ -3017,7 +3116,7 @@ def ultron_diagnostics(request: Request) -> dict[str, Any]:
     _check(request)
     url, model = _wiring()
     try:
-        auth = _endpoint(BRAIN_MODEL)[1].get("Authorization", "").strip()
+        auth = _endpoint(brain_model())[1].get("Authorization", "").strip()
     except Exception:
         auth = ""
     return {
@@ -3027,7 +3126,7 @@ def ultron_diagnostics(request: Request) -> dict[str, Any]:
         "cloud_model": model,
         "cloud_auth_set": bool(auth) and auth != "Bearer",
         "local_url": LOCAL_URL,
-        "local_model": LOCAL_MODEL,
+        "local_model": local_model(),
         "vision_model": os.environ.get("ULTRON_VISION_MODEL", "").strip() or None,
         "ollama_host_env": os.environ.get("OLLAMA_HOST"),
         "version": _ultron_version(),
@@ -3164,6 +3263,15 @@ def ultron_pilot(request: Request, on: bool) -> dict[str, Any]:
     return {"say": _pilot(on), "on": pilot_mode.STATE["on"]}
 
 
+@ultron_router.post("/v1/ultron/pilot-pc")
+def ultron_pilot_pc(request: Request, on: bool) -> dict[str, Any]:
+    """The HUD's Pilot PC button turns the by-sight driver on or off."""
+    _check(request)
+    from ultron.server import pilot_pc
+
+    return {"say": _pilot_pc(on), "on": pilot_pc.STATE["on"]}
+
+
 @ultron_router.post("/v1/ultron/sentinel")
 def ultron_sentinel(request: Request, on: bool = True) -> dict[str, Any]:
     """Settings switch between the orb and the humanoid Sentinel look."""
@@ -3263,12 +3371,12 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
     """
     state = route_state() if state is None else state
     local = state["local"]
-    has_local = local is not None and has_model(local, LOCAL_MODEL)
+    has_local = local is not None and has_model(local, local_model())
     if state["direct"]:
         return {
             "mode": "hybrid" if has_local else "cloud",
             "provider": _provider_name(),
-            "local_model": LOCAL_MODEL if has_local else None,
+            "local_model": local_model() if has_local else None,
         }
     routed = state["routed"]
     if routed is not None:
@@ -3276,11 +3384,11 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
             return {
                 "mode": "hybrid",
                 "provider": "OmniRoute",
-                "local_model": LOCAL_MODEL,
+                "local_model": local_model(),
             }
         return {"mode": "cloud", "provider": "OmniRoute", "local_model": None}
     if has_local:
-        return {"mode": "local", "provider": "Ollama", "local_model": LOCAL_MODEL}
+        return {"mode": "local", "provider": "Ollama", "local_model": local_model()}
     return {"mode": "none", "provider": None, "local_model": None}
 
 
@@ -3612,7 +3720,7 @@ def ultron_phone_keys(
     other: dict[str, str] | None = None
     provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
     if provider in PROVIDERS and provider not in (free | paid_names):
-        url, headers, model = _endpoint(BRAIN_MODEL)
+        url, headers, model = _endpoint(brain_model())
         key = headers["Authorization"].removeprefix("Bearer ")
         if url.startswith("https://") and key:  # a server on this PC is no use away
             other = {
@@ -3646,32 +3754,13 @@ def _history_file():  # noqa: ANN202
     return get_config_dir() / "ultron_history.jsonl"
 
 
-def _history_lines() -> list[dict[str, Any]]:
-    """Every readable entry in file (= upload) order; a torn line is skipped, not fixed."""
+def _history_tail(limit: int) -> list[dict[str, Any]]:
     path = _history_file()
     if not path.exists():
         return []
     # ponytail: reads the whole file; fine for years of chat at a few KB/day.
-    out = []
-    for x in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        try:
-            e = json.loads(x)
-        except ValueError:
-            continue
-        if isinstance(e, dict):
-            out.append(e)
-    return out
-
-
-def _ts(e: dict[str, Any]) -> float:
-    t = e.get("ts")
-    ok = isinstance(t, (int, float)) and not isinstance(t, bool) and math.isfinite(t)
-    return float(t) if ok else 0.0
-
-
-def _history_tail(limit: int) -> list[dict[str, Any]]:
-    # A phone's late upload lands after newer PC lines: order by time, then cut.
-    return sorted(_history_lines(), key=_ts)[-limit:]
+    lines = path.read_text(encoding="utf-8").splitlines()[-limit:]
+    return [json.loads(x) for x in lines if x.strip()]
 
 
 @ultron_router.get("/v1/ultron/history")
@@ -3681,21 +3770,12 @@ def ultron_history(request: Request, limit: int = 60) -> dict[str, Any]:
     return {"entries": _history_tail(max(1, min(limit, 500)))}
 
 
-def _upload_ts(t: Any) -> float:
-    try:
-        t = float(t or time.time())
-    except (TypeError, ValueError):
-        return time.time()
-    return t if math.isfinite(t) else time.time()
-
-
 @ultron_router.post("/v1/ultron/history")
 def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]:
     """Append chat lines (the PC after each reply, the phone when it reconnects).
     Each line has a client-made id, so a retried upload is not stored twice."""
     _check(request, json_body=True)
-    # Last 2000 uploaded (file order), not newest by time: retries repeat recent uploads.
-    seen = {e.get("id") for e in _history_lines()[-2000:]}
+    seen = {e.get("id") for e in _history_tail(2000)}
     added = []
     for e in (body.get("entries") or [])[:200]:
         if not isinstance(e, dict) or e.get("role") not in ("user", "ultron"):
@@ -3707,7 +3787,7 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
         added.append(
             {
                 "id": eid,
-                "ts": _upload_ts(e.get("ts")),
+                "ts": float(e.get("ts") or time.time()),
                 "role": e["role"],
                 "text": text[:4000],
                 "from": "phone" if e.get("from") == "phone" else "pc",
@@ -3716,15 +3796,7 @@ def ultron_history_add(request: Request, body: dict[str, Any]) -> dict[str, int]
     if added:
         path = _history_file()
         path.parent.mkdir(parents=True, exist_ok=True)
-        # A torn last line has no newline: start on a fresh line.
-        torn = (
-            path.exists()
-            and path.stat().st_size
-            and not path.read_bytes().endswith(b"\n")
-        )
         with path.open("a", encoding="utf-8") as f:
-            if torn:
-                f.write("\n")
             f.writelines(json.dumps(a, ensure_ascii=False) + "\n" for a in added)
     return {"added": len(added)}
 
@@ -3764,7 +3836,7 @@ def ultron_events(
     # A HUD tab that isn't listening leaves events for the desktop app to speak.
     take = client != "hud" or listening
     from ultron import owner_lock
-    from ultron.server import pilot_mode, sentinel_mode
+    from ultron.server import pilot_mode, pilot_pc, sentinel_mode
 
     return {
         "events": assistant_tools.pop_events() if take else [],
@@ -3780,6 +3852,10 @@ def ultron_events(
         "pilot_step": pilot_mode.STATE["step"],
         "pilot_since": pilot_mode.STATE["since"],
         "pilot_took": pilot_mode.STATE["took"],
+        "pilot_pc_on": pilot_pc.active(),
+        "pilot_pc_status": pilot_pc.STATE["status"],
+        "pilot_pc_step": pilot_pc.STATE["step"],
+        "pilot_pc_speed": pilot_pc.STATE["speed"],
         "owner_lock": owner_lock.locked(),
     }
 

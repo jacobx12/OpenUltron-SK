@@ -14,9 +14,10 @@ the test endpoint goes to that provider and nowhere else.
 from __future__ import annotations
 
 import os
+import time
 
 import httpx
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from ultron import first_run
@@ -182,9 +183,11 @@ def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
 
 
 def _sync_environ(before: dict[str, str], after: dict[str, str]) -> None:
-    """Let the running server use the saved values without waiting for a
-    restart where it can (the brain itself re-reads its provider at start,
-    which is why the page still says to restart Ultron)."""
+    """Let the running server use the saved values at once: the brain reads
+    its provider, key, base URL, model, Gmail and Ollama picks from the
+    environment on every request (ultron_brain.brain_model()/local_model()
+    and friends), so syncing the environment *is* the live reload — the
+    next request thinks with the new settings, no restart."""
     for k in set(before) | set(after):
         if before.get(k) == after.get(k):
             continue
@@ -192,6 +195,13 @@ def _sync_environ(before: dict[str, str], after: dict[str, str]) -> None:
             os.environ[k] = after[k]
         else:
             os.environ.pop(k, None)
+
+
+# The one part a save cannot apply live: Slovak listening and the spoken
+# voice live in the separate desktop (orb) process, which reads the Slovak
+# settings when it starts. The server brain's reply language follows the
+# environment at once; the ears and the voice need the Ultron window
+# restarted, so a change to any of the Slovak values reports exactly that.
 
 
 @router.get("/v1/settings/connection")
@@ -210,7 +220,12 @@ def save_connection_settings(save: ConnectionSave) -> dict:
         raise HTTPException(status_code=422, detail=str(e)) from e
     first_run.write_keys(after)
     _sync_environ(before, after)
-    return connection_state(after)
+    restart_for = (
+        ["voice"]
+        if any(before.get(k, "") != after.get(k, "") for k in SLOVAK_VALUES)
+        else []
+    )
+    return {**connection_state(after), "restart_needed_for": restart_for}
 
 
 class ConnectionTest(BaseModel):
@@ -221,55 +236,85 @@ class ConnectionTest(BaseModel):
     model: str | None = None
 
 
-def _check_claude(base: str, key: str) -> bool | None:
-    """Anthropic's /models wants x-api-key, not the Bearer <redacted> check sends."""
+def _check_claude(base: str, key: str, model: str) -> bool | None:
+    """A real minimal message to the chosen model: Anthropic's key+model
+    verdict. /models alone would prove the key, not that this model answers
+    with it — and the page's Test promises the pair. 401: the key. 404: the
+    model is not there. Both mean the pair does not work; anything else is
+    the service not saying."""
     try:
-        r = httpx.get(
-            f"{base.rstrip('/')}/models",
-            headers={"x-api-key": key, "anthropic-version": "2023-06-01"},
-            timeout=8,
+        r = httpx.post(
+            f"{base.rstrip('/')}/messages",
+            headers={
+                "x-api-key": key,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+            },
+            json={
+                "model": model,
+                "max_tokens": 1,
+                "messages": [{"role": "user", "content": "ping"}],
+            },
+            timeout=20,
         )
     except httpx.HTTPError:
         return None
-    if first_run.key_refused(r):
+    if r.is_success:
+        return True
+    if r.status_code in (401, 404):
         return False
-    return True if r.is_success else None
+    if r.status_code == 400 and first_run.key_refused(r):
+        return False
+    return None
 
 
 def run_key_test(test: ConnectionTest, values: dict[str, str] | None = None) -> dict:
-    """True/False/None from the provider, as words the page can show."""
+    """True/False/None from the provider, as words the page can show — plus
+    the model the verdict belongs to, so "the key works" always names the
+    model it was tested with."""
     provider = test.provider.strip().lower()
     v = first_run.read_keys() if values is None else values
+    started = time.monotonic()
+
+    def timed(ok: bool | None, detail: str, model: str) -> dict:
+        return {
+            "ok": ok,
+            "detail": detail,
+            "model": model,
+            "ms": int((time.monotonic() - started) * 1000),
+        }
+
     if provider == "atlascloud":
         key = (
             test.api_key.strip()
             if test.api_key is not None
             else v.get(ATLAS_KEY_NAME, "")
         )
-        if not key:
-            return {"ok": False, "detail": "No API key to test"}
-        model = (test.model or "").strip() or ATLAS_MODEL
-        ok = first_run.check_key(
-            ATLAS_BASE, key, model.removeprefix("atlascloud/") or ATLAS_MODEL_FACING
+        model = (
+            (test.model or "").strip().removeprefix("atlascloud/")
+            or ATLAS_MODEL_FACING
         )
-        return {"ok": ok, "detail": _verdict_words(ok)}
+        if not key:
+            return timed(False, "No API key to test", model)
+        ok = first_run.check_key(ATLAS_BASE, key, model)
+        return timed(ok, _verdict_words(ok), model)
     if provider not in PROVIDERS:
-        return {"ok": None, "detail": f"Unknown provider '{test.provider}'"}
+        return timed(None, f"Unknown provider '{test.provider}'", (test.model or "").strip())
     base, key_name, _default = PROVIDERS[provider]
     if provider == "custom":
         base = v.get("ULTRON_API_BASE", "")
     key = test.api_key.strip() if test.api_key is not None else v.get(key_name, "")
-    if not key:
-        return {"ok": False, "detail": "No API key to test"}
-    if not base:
-        return {"ok": None, "detail": "No service address to test against"}
     model = (test.model or "").strip() or recommended_model(provider)
+    if not key:
+        return timed(False, "No API key to test", model)
+    if not base:
+        return timed(None, "No service address to test against", model)
     ok = (
-        _check_claude(base, key)
+        _check_claude(base, key, model)
         if provider == "claude"
         else first_run.check_key(base, key, model)
     )
-    return {"ok": ok, "detail": _verdict_words(ok)}
+    return timed(ok, _verdict_words(ok), model)
 
 
 def _verdict_words(ok: bool | None) -> str:
@@ -283,3 +328,130 @@ def _verdict_words(ok: bool | None) -> str:
 @router.post("/v1/settings/connection/test")
 def test_connection_key(test: ConnectionTest) -> dict:
     return run_key_test(test)
+
+
+# -- the model catalog (1.2.2) ---------------------------------------------------
+# The Model field is a picker, not homework: each provider's real models,
+# fetched live where the provider allows it, from a known list where it does
+# not, and "none" when nothing honest can be offered (the page then keeps
+# the plain text field, and "Custom model…" is always in the list).
+
+OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+_or_cache: dict = {"at": 0.0, "models": []}
+_OR_CACHE_SECONDS = 600
+
+# NVIDIA's own list, best first: the Super VL is the one that sees the
+# screen (Pilot) and answers well; the Lightning is listed too, with the
+# page's warning that it often answers empty.
+NVIDIA_KNOWN = [
+    ("nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super VL — vision, recommended"),
+    ("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni"),
+    ("nvidia/nemotron-3.5-lightning-30b-a3b", "Nemotron 3.5 Lightning 30B"),
+]
+GEMINI_KNOWN = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
+def _get_json(url: str, headers: dict | None = None):
+    """GET a JSON document, or None when it cannot be had (offline, refused)."""
+    try:
+        r = httpx.get(url, headers=headers or {}, timeout=10.0)
+        r.raise_for_status()
+        return r.json()
+    except Exception:  # noqa: BLE001 - a catalog must never break Settings
+        return None
+
+
+def _fetch_model_ids(base: str, key: str, claude: bool = False) -> list[str] | None:
+    """The provider's own model list for this key, or None when unreachable."""
+    headers = (
+        {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        if claude
+        else {"Authorization": f"Bearer {key}"}
+    )
+    payload = _get_json(base.rstrip("/") + "/models", headers)
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        return None
+    ids = []
+    for item in payload["data"]:
+        mid = str(item.get("id", "")).strip().removeprefix("models/")
+        if mid:
+            ids.append(mid)
+    return ids or None
+
+
+def _per_million(raw: float) -> str:
+    return f"{raw * 1_000_000:g}"
+
+
+def _openrouter_models() -> list[dict] | None:
+    now = time.monotonic()
+    if _or_cache["models"] and now - _or_cache["at"] < _OR_CACHE_SECONDS:
+        return _or_cache["models"]
+    payload = _get_json(OPENROUTER_MODELS_URL)  # public: no key needed
+    if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
+        return None
+    models = []
+    for item in payload["data"]:
+        mid = str(item.get("id", "")).strip()
+        if not mid:
+            continue
+        pricing = item.get("pricing") or {}
+        try:
+            prompt = float(pricing.get("prompt", 0) or 0)
+            completion = float(pricing.get("completion", 0) or 0)
+        except (TypeError, ValueError):
+            prompt = completion = 0.0
+        free = mid.endswith(":free") or (prompt == 0 and completion == 0)
+        models.append(
+            {
+                "id": mid,
+                "name": str(item.get("name") or mid),
+                "free": free,
+                "price_label": ""
+                if free
+                else f"${_per_million(prompt)} / ${_per_million(completion)} per 1M tokens",
+            }
+        )
+    models.sort(key=lambda m: (not m["free"], m["name"].lower()))
+    _or_cache.update(at=now, models=models)
+    return models
+
+
+def _entry(mid: str, name: str = "", free: bool = False) -> dict:
+    return {"id": mid, "name": name or mid, "free": free, "price_label": ""}
+
+
+@router.get("/v1/settings/connection/models")
+def connection_models(provider: str) -> dict:
+    name = provider.strip().lower()
+    if name == "atlascloud":
+        return {"provider": name, "source": "known", "models": [_entry(ATLAS_MODEL_FACING)]}
+    if name not in PROVIDERS:
+        raise HTTPException(status_code=422, detail=f"Unknown provider '{provider}'")
+    base, key_name, default = PROVIDERS[name]
+    v = first_run.read_keys()
+    key = v.get(key_name, "")
+    if name == "custom":
+        base = v.get("ULTRON_API_BASE", "") or base
+    if name == "openrouter":
+        models = _openrouter_models()
+        if models is None:
+            return {"provider": name, "source": "none", "models": []}
+        return {"provider": name, "source": "live", "models": models}
+    if name == "nvidia":
+        known = [_entry(mid, label, free=True) for mid, label in NVIDIA_KNOWN]
+        if key:
+            live = _fetch_model_ids(base, key)
+            if live:
+                seen = {m["id"] for m in known}
+                merged = known + [_entry(i, free=True) for i in live if i not in seen]
+                return {"provider": name, "source": "live", "models": merged}
+        return {"provider": name, "source": "known", "models": known}
+    if key and base:
+        live = _fetch_model_ids(base, key, claude=name == "claude")
+        if live:
+            return {"provider": name, "source": "live", "models": [_entry(i) for i in live]}
+    known_ids = GEMINI_KNOWN if name == "gemini" else ([default] if default else [])
+    if not known_ids:
+        return {"provider": name, "source": "none", "models": []}
+    return {"provider": name, "source": "known", "models": [_entry(i) for i in known_ids]}

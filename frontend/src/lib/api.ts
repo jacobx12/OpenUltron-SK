@@ -1285,7 +1285,16 @@ export async function getConnectionSettings(): Promise<ConnectionSettings> {
   return res.json();
 }
 
-export async function saveConnectionSettings(save: ConnectionSave): Promise<ConnectionSettings> {
+export interface ConnectionSaveResult extends ConnectionSettings {
+  /** What a save could not apply live: "voice" (Slovak listening + the
+   * spoken voice live in the desktop process) — everything else the
+   * running brain picks up at once. */
+  restart_needed_for: string[];
+}
+
+export async function saveConnectionSettings(
+  save: ConnectionSave,
+): Promise<ConnectionSaveResult> {
   const res = await apiFetch(`/v1/settings/connection`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -1298,6 +1307,10 @@ export async function saveConnectionSettings(save: ConnectionSave): Promise<Conn
 export interface ConnectionTestResult {
   ok: boolean | null;
   detail: string;
+  /** The model the verdict was measured with — "the key works" names it. */
+  model: string;
+  /** How long the probe took, in milliseconds. */
+  ms: number;
 }
 
 export async function testConnectionKey(test: {
@@ -1312,6 +1325,48 @@ export async function testConnectionKey(test: {
   });
   if (!res.ok) throw new Error(`Failed to test the key: ${res.status}`);
   return res.json();
+}
+
+export interface ConnectionModel {
+  id: string;
+  name: string;
+  free: boolean;
+  price_label: string;
+}
+
+export interface ConnectionModels {
+  provider: string;
+  /** live: fetched from the provider just now; known: the app's own list;
+   * none: no honest list (the page keeps the plain text field). */
+  source: 'live' | 'known' | 'none';
+  models: ConnectionModel[];
+}
+
+export async function getConnectionModels(provider: string): Promise<ConnectionModels> {
+  const res = await apiFetch(
+    `/v1/settings/connection/models?provider=${encodeURIComponent(provider)}`,
+  );
+  if (!res.ok) throw new Error(`Failed to read the model list: ${res.status}`);
+  return res.json();
+}
+
+/**
+ * Rebuild the command palette's cloud engine after a save, so the palette
+ * routes with the new provider/model too. Best-effort by design: the brain
+ * itself reads the saved settings live and needs no reload at all, so a
+ * failure here must never fail the save.
+ */
+export async function reloadCloudEngine(): Promise<boolean> {
+  try {
+    const res = await apiFetch(`/v1/cloud/reload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

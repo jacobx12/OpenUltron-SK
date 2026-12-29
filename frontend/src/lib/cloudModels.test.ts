@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   CONNECTION_BY_ENV_KEY,
+  formatProbeMs,
   modelPriceInfo,
+  pickerModels,
   providerFacingModelId,
 } from './cloudModels';
 
@@ -81,5 +83,34 @@ describe('modelPriceInfo', () => {
     expect(
       modelPriceInfo('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b', {}),
     ).toEqual({ free: true, priceLabel: null });
+  });
+});
+
+describe('pickerModels (PC 1.2.2)', () => {
+  const catalog = [
+    { id: 'a/model', name: 'A Model', free: true, price_label: '' },
+    { id: 'b/model', name: 'B Model', free: false, price_label: '$1 / $2 per 1M tokens' },
+  ];
+
+  it('passes the catalog through when the value is listed', () => {
+    expect(pickerModels(catalog, 'b/model')).toEqual(catalog);
+  });
+
+  it('keeps an unlisted current value as the first option', () => {
+    const out = pickerModels(catalog, 'my/own');
+    expect(out[0]).toEqual({ id: 'my/own', name: 'my/own', free: false, price_label: '' });
+    expect(out).toHaveLength(3);
+  });
+
+  it('adds nothing for an empty value', () => {
+    expect(pickerModels(catalog, '  ')).toEqual(catalog);
+  });
+});
+
+describe('formatProbeMs (PC 1.2.2)', () => {
+  it('shows seconds with one decimal, Slovak comma when Slovak', () => {
+    expect(formatProbeMs(800, false)).toBe('0.8 s');
+    expect(formatProbeMs(800, true)).toBe('0,8 s');
+    expect(formatProbeMs(12_340, true)).toBe('12,3 s');
   });
 });

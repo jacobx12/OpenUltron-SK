@@ -223,6 +223,39 @@ def report(checks: list[Check]) -> None:
             say(f"       Fix: {c.fix}")
 
 
+# -- the models this start will use ----------------------------------------------
+
+NOT_SET = "nenastavené"
+
+
+def model_summary(keys: dict[str, str]) -> list[str]:
+    """Exactly which models this start deploys, read from the keys file —
+    never a hard-coded list: a part that isn't configured says
+    „nenastavené" instead of borrowing a value from somewhere."""
+
+    def val(key: str) -> str:
+        return keys.get(key, "").strip() or NOT_SET
+
+    provider = keys.get("ULTRON_PROVIDER", "").strip()
+    brain = f"{provider} · {val('ULTRON_BRAIN_MODEL')}" if provider else NOT_SET
+    stt_model = keys.get("ULTRON_DESKTOP_STT", "").strip()
+    stt_lang = keys.get("ULTRON_STT_LANGUAGE", "").strip()
+    stt = (f"Whisper {stt_model}" + (f" ({stt_lang})" if stt_lang else "")) if stt_model else NOT_SET
+    return [
+        f"  Mozog: {brain}",
+        f"  Lokálna záloha (Ollama): {val('OMNIROUTE_LOCAL_FALLBACK')}",
+        f"  Vision model (Pilot a čítanie obrazovky): {val('ULTRON_VISION_MODEL')}",
+        f"  Rozpoznávanie reči: {stt}",
+        f"  Hlas: {val('ULTRON_VOICE')}",
+    ]
+
+
+def report_models(keys: dict[str, str]) -> None:
+    say("Nasadené modely:")
+    for line in model_summary(keys):
+        say(line)
+
+
 # -- a copy already running ---------------------------------------------------------
 
 
@@ -690,6 +723,8 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     keys = first_run.read_keys()
+    say("")
+    report_models(keys)
     say("")
     say("Checking...")
     report(check_ai(keys) + check_local(keys) + check_install())

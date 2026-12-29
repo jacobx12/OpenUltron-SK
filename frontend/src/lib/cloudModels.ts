@@ -1,4 +1,4 @@
-import type { OpenRouterPrice } from './api';
+import type { ConnectionModel, OpenRouterPrice } from './api';
 
 /**
  * Shared logic for the Cloud Models panel (the model picker): which
@@ -78,4 +78,32 @@ export function modelPriceInfo(
     free: false,
     priceLabel: `$${perMillion(price.prompt)} / $${perMillion(price.completion)} per 1M tokens`,
   };
+}
+
+/** The model picker's "type it yourself" entry — always the last one, so
+ * a model the catalog does not know about is never out of reach. */
+export const CUSTOM_MODEL_OPTION = '__custom__';
+
+/**
+ * The options the brain-model picker shows: the provider's catalog, with
+ * the current value kept as its own first entry when the catalog does not
+ * list it (a hand-typed model must survive the picker arriving). The
+ * "Custom model…" entry itself is added by the picker component.
+ */
+export function pickerModels(
+  models: ConnectionModel[],
+  current: string,
+): ConnectionModel[] {
+  const list = [...models];
+  const cur = current.trim();
+  if (cur && !list.some((m) => m.id === cur)) {
+    list.unshift({ id: cur, name: cur, free: false, price_label: '' });
+  }
+  return list;
+}
+
+/** A probe's measured time as the page shows it: "0.8 s" / "0,8 s". */
+export function formatProbeMs(ms: number, slovak: boolean): string {
+  const s = (ms / 1000).toFixed(1);
+  return `${slovak ? s.replace('.', ',') : s} s`;
 }

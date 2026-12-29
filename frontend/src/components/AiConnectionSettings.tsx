@@ -1,12 +1,18 @@
 import { useEffect, useState } from 'react';
-import { tr } from '../lib/ui';
+import { isSlovakUi, tr } from '../lib/ui';
 import { SecretInput } from './SecretInput';
+import { ModelPicker } from './ModelPicker';
+import { formatProbeMs } from '../lib/cloudModels';
 import {
+  getConnectionModels,
   getConnectionSettings,
+  reloadCloudEngine,
   saveConnectionSettings,
   testConnectionKey,
+  type ConnectionModel,
   type ConnectionProvider,
   type ConnectionSettings,
+  type ConnectionTestResult,
 } from '../lib/api';
 
 /**
@@ -79,8 +85,12 @@ export function AiConnectionSettings() {
   const [gmailPassword, setGmailPassword] = useState('');
   const [fallback, setFallback] = useState('');
   const [visionModel, setVisionModel] = useState('');
-  const [testResult, setTestResult] = useState<{ ok: boolean | null; detail: string } | null>(null);
+  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
   const [testing, setTesting] = useState(false);
+  const [catalog, setCatalog] = useState<{
+    source: 'live' | 'known' | 'none';
+    models: ConnectionModel[];
+  } | null>(null);
   const [saveMsg, setSaveMsg] = useState('');
   const [showKey, setShowKey] = useState(false);
   const [showGmailPassword, setShowGmailPassword] = useState(false);
@@ -103,6 +113,26 @@ export function AiConnectionSettings() {
       .then(fill)
       .catch((e: any) => setLoadError(e?.message || tr('Failed to load')));
   }, []);
+
+  // The chosen provider's model catalog for the picker. A failure simply
+  // leaves the picker on its text-field fallback — never an error state.
+  useEffect(() => {
+    if (!provider) {
+      setCatalog(null);
+      return;
+    }
+    let cancelled = false;
+    getConnectionModels(provider)
+      .then((c) => {
+        if (!cancelled) setCatalog({ source: c.source, models: c.models });
+      })
+      .catch(() => {
+        if (!cancelled) setCatalog({ source: 'none', models: [] });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [provider]);
 
   if (loadError) {
     return (
@@ -137,6 +167,9 @@ export function AiConnectionSettings() {
     setTesting(true);
     setTestResult(null);
     try {
+      // One honest probe serves both Tests (at the key and at the model):
+      // a real minimal message to the selected model with the typed-or-
+      // saved key, so "the key works" means it works with this model.
       const r = await testConnectionKey({
         provider,
         api_key: keyInput.trim() ? keyInput.trim() : undefined,
@@ -144,7 +177,12 @@ export function AiConnectionSettings() {
       });
       setTestResult(r);
     } catch (e: any) {
-      setTestResult({ ok: null, detail: e?.message || 'Failed to test the key' });
+      setTestResult({
+        ok: null,
+        detail: e?.message || 'Failed to test the key',
+        model: '',
+        ms: 0,
+      });
     } finally {
       setTesting(false);
     }
@@ -165,7 +203,18 @@ export function AiConnectionSettings() {
         ollama_vision_model: visionModel,
       });
       fill(next);
-      setSaveMsg(tr('Saved — restart Ultron for the change to take effect'));
+      // The brain reads provider, model and key from the environment on
+      // every request, so the save is already live there; the reload only
+      // rebuilds the command palette's cloud engine. Best-effort: its
+      // failure must not fail a save that already took effect.
+      await reloadCloudEngine();
+      setSaveMsg(
+        next.restart_needed_for?.includes('voice')
+          ? tr(
+              'Saved — applies right away; Slovak listening and the voice need the Ultron window restarted',
+            )
+          : tr('Saved — applies right away'),
+      );
     } catch (e: any) {
       setSaveMsg(e?.message || tr('Failed to save'));
     }
@@ -238,6 +287,32 @@ export function AiConnectionSettings() {
         </Row>
       )}
 
+      {provider && (
+        <Row label={tr('Model')} description={tr('Empty = the provider default')}>
+          <ModelPicker
+            models={catalog?.models ?? null}
+            source={catalog?.source ?? 'none'}
+            value={model}
+            onChange={(v) => {
+              setModel(v);
+              setTestResult(null);
+            }}
+            placeholder={current?.recommended_model || ''}
+          />
+          <button
+            onClick={() => void runTest()}
+            disabled={testing}
+            className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
+            style={{
+              background: 'var(--color-bg-tertiary)',
+              color: 'var(--color-text)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            {testing ? tr('Checking...') : tr('Test')}
+          </button>
+        </Row>
+      )}
       {testResult && (
         <div
           className="text-xs py-1"
@@ -251,20 +326,9 @@ export function AiConnectionSettings() {
           }}
         >
           {tr(testResult.detail)}
+          {testResult.model && <> · {testResult.model}</>}
+          {testResult.ms > 0 && <> · {formatProbeMs(testResult.ms, isSlovakUi())}</>}
         </div>
-      )}
-
-      {provider && (
-        <Row label={tr('Model')} description={tr('Empty = the provider default')}>
-          <input
-            type="text"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-            placeholder={current?.recommended_model || ''}
-            className={inputCls}
-            style={inputStyle}
-          />
-        </Row>
       )}
       {isLightning && (
         <div className="text-xs py-1" style={{ color: 'var(--color-text-tertiary)' }}>
