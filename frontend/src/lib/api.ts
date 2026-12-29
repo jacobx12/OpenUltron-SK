@@ -253,10 +253,32 @@ export async function deleteModel(modelName: string): Promise<void> {
 
 const _CLOUD_PREFIXES = ['gpt-', 'o1-', 'o3-', 'o4-', 'claude-', 'gemini-', 'openrouter/'];
 
-export async function preloadModel(modelName: string, owner?: string): Promise<void> {
-  // Cloud models don't need Ollama preloading
-  if (owner === 'litellm' || _CLOUD_PREFIXES.some(p => modelName.startsWith(p))) {
-    return;
+/**
+ * Preload a model into Ollama's memory. This belongs ONLY to real local
+ * Ollama models: a cloud model sent here gets a 404 from Ollama, which the
+ * palette used to surface as "Preload failed" for every catalog model of
+ * every provider (PC 1.4.0, plan point E). The caller says what the model
+ * is — `source` from the palette group it was picked in, and/or the list
+ * of locally installed models. A model that is not in the local list is
+ * treated as cloud (safer than a 404); the owner/prefix checks stay only
+ * as a supplementary safeguard for callers that know nothing else.
+ */
+export async function preloadModel(
+  modelName: string,
+  owner?: string,
+  opts: { source?: 'local' | 'cloud'; localModels?: Iterable<string> } = {},
+): Promise<void> {
+  if (opts.source === 'cloud') return;
+  if (opts.localModels !== undefined) {
+    // The local list decides outright: in it = a real Ollama model (even
+    // one whose name resembles a cloud prefix, e.g. gpt-oss), not in it
+    // = cloud, never preloaded.
+    if (!new Set(opts.localModels).has(modelName)) return;
+  } else if (opts.source !== 'local') {
+    // No source knowledge: supplementary safeguards only.
+    if (owner === 'litellm' || _CLOUD_PREFIXES.some(p => modelName.startsWith(p))) {
+      return;
+    }
   }
   // Trigger Ollama to load the model into memory (empty prompt, no generation).
   const ollamaUrl = 'http://127.0.0.1:11434';

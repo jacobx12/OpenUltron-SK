@@ -6,7 +6,6 @@ import {
   pullModel,
   deleteModel,
   fetchModels,
-  preloadModel,
   getConnectionModels,
   getConnectionSettings,
   saveConnectionSettings,
@@ -28,6 +27,7 @@ import {
   pickBrain,
 } from '../lib/providerModels';
 import { ModelPriceTag } from './ModelPriceTag';
+import { applyModelSelection } from '../lib/modelSelection';
 
 /** Popular models that users can download from the catalogue. */
 const CATALOGUE_MODELS = [
@@ -217,7 +217,24 @@ export function CommandPalette() {
     }
   }, [pullSuccess]);
 
-  const handleSelect = async (modelId: string, owner?: string) => {
+  /** Model id -> connection provider, from the catalogs already fetched
+   * for the provider groups: a catalog model is its provider's cloud
+   * model, whatever its name looks like (plan point E). */
+  const catalogProviderMap = useCallback((): Record<string, string> => {
+    const map: Record<string, string> = {};
+    for (const [provider, models] of Object.entries(catalogs)) {
+      for (const m of models) map[m.id] = provider;
+    }
+    for (const p of CLOUD_PROVIDERS) {
+      const conn = connProviderOf(p);
+      for (const m of p.models) {
+        map[m.id] = conn ?? ATLAS_PROVIDER;
+      }
+    }
+    return map;
+  }, [catalogs]);
+
+  const handleSelect = async (modelId: string, owner?: string, provider?: string) => {
     const previousModel = selectedModel;
     setSelectedModel(modelId);
     setCommandPaletteOpen(false);
@@ -227,8 +244,33 @@ export function CommandPalette() {
       setModelLoading(true);
       addLogEntry({ timestamp: Date.now(), level: 'info', category: 'model', message: `Switching to ${modelId}...` });
       try {
-        await preloadModel(modelId, owner);
-        addLogEntry({ timestamp: Date.now(), level: 'info', category: 'model', message: `${modelId} loaded` });
+        // Local models preload through Ollama; cloud models never do —
+        // they become the brain through the connection settings instead
+        // (applyModelSelection decides from the model's source).
+        const outcome = await applyModelSelection({
+          modelId,
+          owner,
+          provider,
+          localModelIds: connState
+            ? connState.ollama.models.map((m) => m.name)
+            : undefined,
+          catalogProviders: catalogProviderMap(),
+          brains: connState
+            ? connState.brains.map((b) => ({
+                provider: b.provider,
+                model: b.model,
+                enabled: b.enabled,
+              }))
+            : undefined,
+        });
+        if (outcome.kind === 'local') {
+          addLogEntry({ timestamp: Date.now(), level: 'info', category: 'model', message: `${modelId} loaded` });
+        } else if (outcome.brainSaved) {
+          addLogEntry({ timestamp: Date.now(), level: 'info', category: 'model', message: `${modelId} set as the brain (cloud model — no local preload)` });
+          void refreshConnection();
+        } else {
+          addLogEntry({ timestamp: Date.now(), level: 'info', category: 'model', message: `${modelId} selected (cloud model — no local preload)` });
+        }
       } catch (e: any) {
         addLogEntry({ timestamp: Date.now(), level: 'error', category: 'model', message: `Failed to load ${modelId}: ${e.message}` });
       } finally {
@@ -387,7 +429,7 @@ export function CommandPalette() {
    * its pick keeps the palette's own model selection, as before. */
   const handlePickBrain = async (provider: string, modelId: string) => {
     if (provider === ATLAS_PROVIDER) {
-      void handleSelect(modelId);
+      void handleSelect(modelId, undefined, ATLAS_PROVIDER);
       return;
     }
     if (!connState) return;
@@ -848,7 +890,7 @@ export function CommandPalette() {
                               onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = 'transparent'; }}
                             >
                               <button
-                                onClick={() => handleSelect(model.id)}
+                                onClick={() => handleSelect(model.id, undefined, conn ?? ATLAS_PROVIDER)}
                                 className="flex items-center gap-2 flex-1 min-w-0 text-left cursor-pointer"
                                 style={{ background: 'none', border: 'none', padding: 0 }}
                               >

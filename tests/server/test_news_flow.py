@@ -67,9 +67,12 @@ def test_news_about_mail_is_not_news(search):
 
 
 def test_an_empty_news_search_is_said_plainly(monkeypatch):
+    # PC 1.4.0 (plan point A): the empty answer is code's own honest
+    # sentence now, not an instruction handed to a model.
     monkeypatch.setattr(ub, "web_search", lambda q: [])
     out = ub._news_prefetch("správy o Kube")
-    assert "NOTHING" in out and "Do not invent headlines" in out
+    assert out == ub._NEWS_EMPTY["sk"]
+    assert "NOTHING" not in out and "invent" not in out
 
 
 # -- the agent loop ---------------------------------------------------------
@@ -122,7 +125,11 @@ def test_an_announced_search_is_executed_and_answered(loop_rig, monkeypatch):
         return {"content": f"Tu sú najnovšie správy: {HITS[0]['title']}."}
 
     monkeypatch.setattr(ub, "_chat_stream", chat_stream)
-    out = _ask("najnovšie správy o Kube a USA")
+    # A live-data question, not a news ask: since PC 1.4.0 (plan point A)
+    # a news ask is answered by code and never reaches this loop at all
+    # (see test_news_code_answer.py); the announced-search rescue here is
+    # for every other question a search would answer.
+    out = _ask("koľko stojí bitcoin dnes")
     assert [name for name, _ in loop_rig] == ["web_search"]  # it really ran
     assert rounds["saw_results"]  # and its results went back to the model
     assert HITS[0]["title"] in out  # and the user heard real headlines
@@ -154,7 +161,7 @@ def test_a_structured_search_call_feeds_its_results_back(loop_rig, monkeypatch):
         return {"content": f"Správy: {HITS[1]['title']}"}
 
     monkeypatch.setattr(ub, "_chat_stream", chat_stream)
-    out = _ask("najnovšie správy o Kube a USA")
+    out = _ask("koľko stojí bitcoin dnes")  # not a news ask: see above
     assert HITS[0]["title"] in rounds["tool_msg"]  # results reached the model
     assert HITS[1]["title"] in out
 

@@ -286,7 +286,9 @@ class _EmptyAnswer(Exception):
     (Its sibling _Verdict sits with _NoBrain further down the file.)"""
 
 
-def _no_brain_text(failures: list[Exception]) -> str:
+def _no_brain_text(
+    failures: list[Exception], target: str | None = None
+) -> str:
     """The honest end of a chain: a provider's verdict when one of the
     brains produced one; else the last user-worded failure (a _NoBrain
     carries words for the user — a local model's complaint is the story
@@ -313,7 +315,7 @@ def _no_brain_text(failures: list[Exception]) -> str:
             return f"{omni} {local}"
     if worded:
         return worded[-1]
-    if _reply_is_slovak():
+    if target == "sk" or (target is None and _reply_is_slovak()):
         return (
             "Žiadny zo zapnutých mozgov teraz neodpovedal. Skús to o chvíľu "
             "znova, alebo skontroluj mozgy v Nastaveniach (AI a pripojenie)."
@@ -324,8 +326,8 @@ def _no_brain_text(failures: list[Exception]) -> str:
     )
 
 
-def _brains_off_text() -> str:
-    if _reply_is_slovak():
+def _brains_off_text(target: str | None = None) -> str:
+    if target == "sk" or (target is None and _reply_is_slovak()):
         return (
             "Všetky mozgy sú vypnuté. Zapni aspoň jeden v Nastaveniach "
             "(AI a pripojenie)."
@@ -907,12 +909,18 @@ def _bugbounty_enabled() -> bool:
     return not _env_disabled("ULTRON_DISABLE_BUGBOUNTY")
 
 
-def _guard_prompt() -> str:
-    reply_language = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip()
+def _guard_prompt(target: str | None = None) -> str:
+    # The reply language mirrors the conversation: *target* is the language
+    # of the user's last message (see _target_language). Only when no target
+    # is known does the ULTRON_REPLY_LANGUAGE setting name the language.
+    if target:
+        reply_language = _LANG_NAMES.get(target, target)
+    else:
+        reply_language = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip()
     language = (
-        f" Always reply only in {reply_language}, whatever language the request"
-        " is in — every sentence, even a one-line answer or an apology. Never"
-        " mix in another language."
+        f" Always reply only in {reply_language} — the language of the user's"
+        " last message — every sentence, even a one-line answer or an apology."
+        " Never mix in another language."
         if reply_language
         else ""
     )
@@ -1119,16 +1127,41 @@ def _check_local(r: httpx.Response, model: str | None = None) -> None:
         ) from exc
 
 
-# -- Slovak answers, enforced ------------------------------------------------
-# With ULTRON_REPLY_LANGUAGE=Slovak the guard prompt already orders Slovak
-# only; small models (above all the local Ollama fallback) still slip into
-# English. The net: an answer that comes out mostly English is asked for
-# once more with a Slovak reminder — one retry, then whatever there is
-# stands. Detection is deliberately conservative (enough words, several
-# English function words, clearly more English than Slovak evidence), so
-# short answers, names and code never trigger it.
+# -- Reply language: mirror the conversation ---------------------------------
+# The target language of a reply is the language of the user's LAST message
+# (PC 1.4.0, plan point B): the ULTRON_REPLY_LANGUAGE=Slovak switch means a
+# Slovak UI and is only the default for messages whose language cannot be
+# told — it never overrides the user. An English message gets an English
+# answer even with the switch on, and the other way round. The guard prompt
+# names the target for the reply; the net below enforces it: an answer that
+# comes out in the wrong language is asked for once more with a reminder in
+# the target language — one retry, then whatever there is stands. Detection
+# is deliberately conservative (enough words, several function words,
+# clearly more evidence for the other language than for the target), so
+# short answers, names and code never trigger it. One phrase is never let
+# through in the wrong language: a model's "I cannot understand your
+# request. Please repeat it more clearly." is an English non-answer; with a
+# Slovak target the retry replaces it, and if the retry fails too, a plain
+# code-written Slovak sentence stands in for it.
 
 _SK_REMINDER = "Odpovedz po slovensky — celú odpoveď, len po slovensky."
+_EN_REMINDER = "Reply in English — the whole answer, only in English."
+_REMINDERS = {"sk": _SK_REMINDER, "en": _EN_REMINDER}
+_LANG_NAMES = {"sk": "Slovak", "en": "English"}
+_CANNOT_UNDERSTAND = re.compile(
+    r"can(?:not|'t) understand your request|please repeat it more clearly",
+    re.I,
+)
+_CODE_FALLBACK = {
+    "sk": (
+        "Prepáč, tomu som teraz nerozumel a nepodarilo sa mi odpovedať. "
+        "Skús to prosím povedať inak."
+    ),
+    "en": (
+        "Sorry, I didn't understand that and couldn't answer properly. "
+        "Please say it another way."
+    ),
+}
 _SK_CHARS = "ľščťžýáíéäôňďú"
 _EN_WORDS = {
     "the", "and", "are", "was", "were", "you", "your", "this", "that",
@@ -1157,46 +1190,159 @@ def _reply_is_slovak() -> bool:
     )
 
 
-def _looks_english(text: str) -> bool:
-    """Mostly-English prose? Conservative on purpose — see the note above."""
+def _language_scores(text: str) -> tuple[int, int, int]:
+    """(english evidence, slovak evidence, word count) for a text."""
     words = re.findall(r"[^\W\d_]+", (text or "").lower())
-    if len(words) < 8:
-        return False
     en = sum(1 for w in words if w in _EN_WORDS)
     sk = sum(1 for w in words if w in _SK_WORDS) + 2 * sum(
         1 for w in words if any(c in _SK_CHARS for c in w)
     )
-    return en >= 4 and en > sk + 2
+    return en, sk, len(words)
+
+
+def _looks_english(text: str) -> bool:
+    """Mostly-English prose? Conservative on purpose — see the note above."""
+    en, sk, n = _language_scores(text)
+    return n >= 8 and en >= 4 and en > sk + 2
+
+
+def _looks_slovak(text: str) -> bool:
+    """Mostly-Slovak prose? The mirror of _looks_english."""
+    en, sk, n = _language_scores(text)
+    return n >= 8 and sk >= 4 and sk > en + 2
+
+
+# Extra marker words for telling a short user message's language apart:
+# function words alone miss short asks ("latest news", "správy"), so common
+# content words count for detection only — never for _looks_english /
+# _looks_slovak, which stay conservative on purpose.
+_EN_MARKERS = {
+    "news", "latest", "headlines", "today", "tomorrow", "yesterday",
+    "please", "thanks", "hello", "weather", "morning", "night",
+}
+_SK_MARKERS = {
+    "správy", "spravy", "novinky", "dnes", "zajtra", "včera", "vcera",
+    "prosím", "prosim", "ďakujem", "ahoj", "počasie", "pocasie",
+}
+
+
+def _detect_language(text: str) -> str | None:
+    """'sk' or 'en' for a user message, or None when it cannot be told.
+    Slovak diacritics and function words against English function words;
+    any other language is best-effort None (the default then applies)."""
+    en, sk, _n = _language_scores(text)
+    words = re.findall(r"[^\W\d_]+", (text or "").lower())
+    en += sum(1 for w in words if w in _EN_MARKERS)
+    sk += sum(1 for w in words if w in _SK_MARKERS)
+    if sk > en:
+        return "sk"
+    if en > sk:
+        return "en"
+    if any(c in _SK_CHARS for c in (text or "").lower()):
+        return "sk"
+    return None
+
+
+def _default_language() -> str | None:
+    """The language for a message whose own language cannot be told: the
+    ULTRON_REPLY_LANGUAGE setting (the Slovenčina switch) when it names
+    Slovak or English, else None (no enforcement, as before the switch)."""
+    env = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip().lower()
+    if env in ("slovak", "slovenčina", "slovencina", "sk"):
+        return "sk"
+    if env in ("english", "angličtina", "anglictina", "en"):
+        return "en"
+    return None
+
+
+def _last_user_text(messages: list[dict[str, Any]] | None) -> str:
+    for m in reversed(messages or []):
+        if m.get("role") == "user" and isinstance(m.get("content"), str):
+            return m["content"]
+    return ""
+
+
+def _target_language(
+    text: str = "", messages: list[dict[str, Any]] | None = None
+) -> str | None:
+    """The language a reply must be in: the language of the user's last
+    message, or the configured default when that cannot be told."""
+    return _detect_language(text or _last_user_text(messages)) or _default_language()
+
+
+def _needs_language_retry(content: str, target: str | None) -> bool:
+    """Does this answer ignore the target language? The model's English
+    'cannot understand' phrase counts as ignoring a Slovak target however
+    short the rest of the answer is."""
+    if not target or not (content or "").strip():
+        return False
+    if target == "sk":
+        return _looks_english(content) or bool(_CANNOT_UNDERSTAND.search(content))
+    if target == "en":
+        return _looks_slovak(content)
+    return False
 
 
 def _needs_slovak_retry(content: str) -> bool:
+    """The pre-1.4.0 check, kept for its callers/tests: an English answer
+    while the Slovak setting is on. The brain itself now asks
+    _needs_language_retry with the mirrored target language."""
     return _reply_is_slovak() and _looks_english(content or "")
 
 
-def _slovak_retry_cloud(
-    url: str, headers: dict[str, str], body: dict[str, Any], message: dict[str, Any]
+def _language_retry_cloud(
+    url: str,
+    headers: dict[str, str],
+    body: dict[str, Any],
+    message: dict[str, Any],
+    target: str | None = None,
 ) -> dict[str, Any]:
-    """Ask the cloud once more when its answer ignored the Slovak setting.
-    Any failure (or a tool call, which is not prose) keeps the first answer."""
+    """Ask the cloud once more when its answer ignored the target language.
+    Any failure (or a tool call, which is not prose) keeps the first answer
+    — except the 'cannot understand' phrase, which a failed retry replaces
+    with a plain code sentence in the target language rather than letting
+    an English non-answer reach the user."""
     content = message.get("content") or ""
-    if message.get("tool_calls") or not _needs_slovak_retry(content):
+    if message.get("tool_calls"):
+        return message
+    target = target or _target_language(messages=body.get("messages") or [])
+    reminder = _REMINDERS.get(target or "")
+    if not reminder or not _needs_language_retry(content, target):
         return message
     again = {
         **body,
         "messages": [
             *body["messages"],
             {"role": "assistant", "content": content},
-            {"role": "user", "content": _SK_REMINDER},
+            {"role": "user", "content": reminder},
         ],
     }
+    retried: dict[str, Any] | None = None
     try:
         r = httpx.post(
             url, json=again, headers=headers, timeout=httpx.Timeout(60, connect=2.0)
         )
         r.raise_for_status()
-        return r.json()["choices"][0]["message"]
+        retried = r.json()["choices"][0]["message"]
     except Exception:  # noqa: BLE001 - one try only; the first answer stands
-        return message
+        retried = None
+    if retried is not None:
+        new = retried.get("content") or ""
+        if not _needs_language_retry(new, target):
+            return retried
+        if _CANNOT_UNDERSTAND.search(content) or _CANNOT_UNDERSTAND.search(new):
+            return {**message, "content": _CODE_FALLBACK[target]}  # type: ignore[index]
+        return retried
+    if _CANNOT_UNDERSTAND.search(content):
+        return {**message, "content": _CODE_FALLBACK[target]}  # type: ignore[index]
+    return message
+
+
+def _slovak_retry_cloud(
+    url: str, headers: dict[str, str], body: dict[str, Any], message: dict[str, Any]
+) -> dict[str, Any]:
+    """The pre-1.4.0 name for _language_retry_cloud (kept for its tests)."""
+    return _language_retry_cloud(url, headers, body, message)
 
 
 def _local(messages: list[dict[str, Any]], model: str | None = None) -> dict[str, Any]:
@@ -1215,14 +1361,16 @@ def _local(messages: list[dict[str, Any]], model: str | None = None) -> dict[str
     _check_local(r, name)
     _BRAIN.update(model=name, ms=int((time.time() - t) * 1000))
     content = (r.json().get("message") or {}).get("content") or ""
-    if _needs_slovak_retry(content):
-        # The small local model ignored the Slovak instruction: ask it once
+    target = _target_language(messages=messages)
+    reminder = _REMINDERS.get(target or "")
+    if reminder and _needs_language_retry(content, target):
+        # The small local model ignored the target language: ask it once
         # more, with the reminder as the last word. One try only — whatever
         # comes back (or nothing) ends it, the first answer stands otherwise.
         again = [
             *messages,
             {"role": "assistant", "content": content},
-            {"role": "user", "content": _SK_REMINDER},
+            {"role": "user", "content": reminder},
         ]
         try:
             r2 = httpx.post(
@@ -1236,6 +1384,13 @@ def _local(messages: list[dict[str, Any]], model: str | None = None) -> dict[str
                 content = retried
         except Exception:  # noqa: BLE001 - a failed retry keeps the first answer
             pass
+        if (
+            _CANNOT_UNDERSTAND.search(content)
+            and target in _CODE_FALLBACK
+        ):
+            # The English non-answer phrase must not reach the user when
+            # the target is Slovak, even when the retry failed too.
+            content = _CODE_FALLBACK[target]
     return {"role": "assistant", "content": content}
 
 
@@ -1337,7 +1492,9 @@ def _cloud_attempt(
         raise _EmptyAnswer(model)
     _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
     _say_route("cloud")
-    return _slovak_retry_cloud(url, headers, body, message)
+    return _language_retry_cloud(
+        url, headers, body, message, _target_language(messages=messages)
+    )
 
 
 def _chat(
@@ -1356,7 +1513,7 @@ def _chat(
             return _local(messages)
     slots = _enabled_brains()
     if not slots:
-        raise _NoBrain(_brains_off_text())
+        raise _NoBrain(_brains_off_text(_target_language(messages=messages)))
     failures: list[Exception] = []
     for slot in slots:
         try:
@@ -1390,7 +1547,7 @@ def _chat(
             logger.warning(
                 "Brain %s failed (%s); trying the next one", brain_label(slot), exc
             )
-    raise _NoBrain(_no_brain_text(failures))
+    raise _NoBrain(_no_brain_text(failures, _target_language(messages=messages)))
 
 
 # Gemini 3 answers 400 when a tool call comes back without the signature it was sent
@@ -1738,7 +1895,7 @@ def _chain_stream(
     to the next, as long as it hasn't spoken yet."""
     slots = _enabled_brains()
     if not slots:
-        raise _NoBrain(_brains_off_text())
+        raise _NoBrain(_brains_off_text(_target_language(messages=messages)))
     failures: list[Exception] = []
     busy_retry: tuple[dict[str, Any], str, bool] | None = None
     last = len(slots) - 1
@@ -1819,7 +1976,7 @@ def _chain_stream(
                 _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
                 return msg
             failures.append(_EmptyAnswer(busy_model))
-    raise _NoBrain(_no_brain_text(failures))
+    raise _NoBrain(_no_brain_text(failures, _target_language(messages=messages)))
 
 
 def _chat_stream(  # -> Generator[str, None, dict]
@@ -2784,33 +2941,72 @@ _OWN_PAGE = re.compile(
 # hears the announcement and no news. "Správy" about mail is not news.
 _NEWS_Q = re.compile(
     r"\b(správy|spravy|novinky|aktuality|titulky|najnovšie|najnovsie|"
-    r"čo je nové|co je nove|čo sa deje|čo sa udialo|"
-    r"news|headlines?|latest news|what'?s new|what happened)\b",
+    r"čo je nové|co je nove|čo sa deje|čo sa udialo|niečo nov\w*|nieco nov\w*|"
+    r"dnešné správy|dnesne spravy|"
+    r"news|headlines?|latest news|what'?s new|what happened|something new|"
+    r"news (from|for) today)\b",
     re.I,
 )
 _NEWS_NOT = re.compile(r"\b(gmail\w*|e-?mail\w*|inbox|schránk\w*|schrank\w*)\b", re.I)
 
+# News answers are composed by code, not by a model (PC 1.4.0, plan point
+# A): the final text is built from the web_search results alone — title,
+# source and date, and only the fields a result actually carries
+# (web_search returns title/link/snippet; a date only if a hit has one).
+# A model may not rewrite or extend it: a free model handed headlines
+# invented events from them and then grew the story from its own earlier
+# answer in the history. An empty search is a plain code sentence that
+# nothing new was found — never a specific event.
+_NEWS_INTRO = {
+    "sk": "Tu sú najnovšie správy, ktoré som práve našiel:",
+    "en": "Here is the latest news I just found:",
+}
+_NEWS_EMPTY = {
+    "sk": (
+        "K tejto téme som teraz nenašiel žiadne nové ani aktuálne správy. "
+        "Skús to o chvíľu znova."
+    ),
+    "en": (
+        "I found no new or current news on that right now. "
+        "Try again in a moment."
+    ),
+}
 
-def _news_prefetch(ask: str) -> str:
-    """The headlines for a news ask, fetched now. The model answers from
-    these titles, in the reply language. An empty search is handed over
-    as a plain fact to state — never a silent stall, never invented
-    headlines."""
+
+def _news_answer(ask: str, target: str | None = None) -> str:
+    """The final news answer for *ask*, composed here from a fresh search.
+    Every news ask searches again; nothing in the conversation history is
+    a source for it."""
+    if target not in ("sk", "en"):
+        target = _detect_language(ask) or _default_language() or "sk"
     hits = web_search(ask)
     if not hits:
         logger.warning("news search for %r returned nothing", ask)
-        return (
-            "A web search for the news was just run and returned NOTHING "
-            "(the search service gave no results). Tell the user plainly, "
-            "in their language, that the news search found nothing right "
-            "now and to try again in a moment. Do not invent headlines."
-        )
-    lines = [
-        f"- {h['title']} ({h['link']})"
-        + (f" — {h['snippet']}" if h.get("snippet") else "")
-        for h in hits[:6]
-    ]
-    return "News headlines from a web search just now:\n" + "\n".join(lines)
+        return _NEWS_EMPTY[target]
+    lines = [_NEWS_INTRO[target]]
+    for h in hits[:6]:
+        title = (h.get("title") or "").strip()
+        if not title:
+            continue
+        line = f"- {title}"
+        link = (h.get("link") or "").strip()
+        source = (urlparse(link).hostname or "").removeprefix("www.") if link else ""
+        if source:
+            line += f" ({source})"
+        date = (h.get("date") or h.get("published") or "").strip()
+        if date:
+            line += f" — {date}"
+        lines.append(line)
+    if len(lines) == 1:  # hits without a single usable title
+        return _NEWS_EMPTY[target]
+    return "\n".join(lines)
+
+
+def _news_prefetch(ask: str, target: str | None = None) -> str:
+    """The news answer for a news ask, fetched and composed now (see
+    _news_answer). Kept under its old name: _prefetch routes news asks
+    here, and reply_events answers a news ask with this text as-is."""
+    return _news_answer(ask, target)
 
 
 def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
@@ -2961,6 +3157,49 @@ def _thought_out(text: str) -> str:
     return text.split("</think>")[-1].lstrip()
 
 
+def _language_retry_stream(
+    convo: list[dict[str, Any]], text: str, target: str | None, own_browser: bool
+) -> str:
+    """One more streamed round when a finished answer ignored the target
+    language (the reply loop holds a round's text until the round ends, so
+    the wrong-language text has not been spoken yet and can be replaced).
+    A failed retry keeps the first answer — except the 'cannot understand'
+    phrase, which a code sentence in the target language replaces."""
+    reminder = _REMINDERS.get(target or "")
+    if not reminder or not _needs_language_retry(text, target):
+        return text
+    gen = _without_thinking(
+        _chat_stream(
+            [
+                *convo,
+                {"role": "assistant", "content": text},
+                {"role": "user", "content": reminder},
+            ],
+            own_browser,
+        )
+    )
+    buf = ""
+    msg: dict[str, Any] = {}
+    try:
+        while True:
+            try:
+                buf += next(gen)
+            except StopIteration as stop:
+                msg = stop.value or {}
+                break
+    except Exception:  # noqa: BLE001 - one try only; the first answer stands
+        if _CANNOT_UNDERSTAND.search(text) and target in _CODE_FALLBACK:
+            return _CODE_FALLBACK[target]  # type: ignore[index]
+        return text
+    retried = _thought_out(msg.get("content") or buf).strip()
+    if retried and not _needs_language_retry(retried, target):
+        return retried
+    if _CANNOT_UNDERSTAND.search(text) or _CANNOT_UNDERSTAND.search(retried):
+        if target in _CODE_FALLBACK:
+            return _CODE_FALLBACK[target]  # type: ignore[index]
+    return retried or text
+
+
 # A HUD page with its mic on says so every 4 s (see ultron_events). Twice that is
 # "still listening": one missed poll must not make the desktop orb answer as well.
 HUD_LISTENING_S = 8.0
@@ -3021,6 +3260,18 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         yield quick
         return
 
+    # The reply language mirrors the user's last message (plan point B).
+    target = _target_language(last)
+
+    # A news ask is answered by code, not by a model (plan point A): a
+    # fresh search, composed here from its results alone, yielded as the
+    # final answer. The model never sees it, so it cannot rewrite it, add
+    # to it, or build on an earlier answer in the history.
+    clean_last = _ASK.sub("", last.strip())
+    if _NEWS_Q.search(clean_last) and not _NEWS_NOT.search(clean_last):
+        yield _news_answer(clean_last, target)
+        return
+
     from ultron.server import pilot_mode
 
     # A question while Pilot is on ("what am I holding?") is the brain's: Pilot would
@@ -3047,7 +3298,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
     )
     guard = {
         "role": "system",
-        "content": f"{_guard_prompt()}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
+        "content": f"{_guard_prompt(target)}{memory}{_self_awareness()}{_recent_steps()} Current local time: {datetime.now():%A %d %B %Y, %I:%M %p}."
         + (_ADHD_STYLE if _adhd_on() else ""),
     }
     said_before = [
@@ -3135,6 +3386,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
             )
         )
         buf, live, muted = "", False, False
+        # A round's text is held in `pending` until the round ends, not
+        # yielded as it streams: only then is the whole answer known, and
+        # the language guard (plan point B) can still replace a
+        # wrong-language answer before the user hears it. Tool rounds
+        # flush it as before once their calls are known.
+        pending: list[str] = []
         while True:
             try:
                 delta = next(gen)
@@ -3149,7 +3406,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 ):  # a text tool call started mid-answer: hide it
                     muted = True
                     continue
-                yield delta
+                pending.append(delta)
                 continue
             buf += delta
             # Hold a round that starts with "<" or a bare tool name: a call written as
@@ -3170,8 +3427,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 )
             ):
                 live = True
-                yield (" " if shown else "") + buf.lstrip()
-                shown = True
+                pending.append((" " if shown else "") + buf.lstrip())
         content = _thought_out(msg.get("content") or "")
         calls = (
             msg.get("tool_calls") or _text_tool_calls(content) or _bare_call(content)
@@ -3212,9 +3468,12 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                 continue
             # 'desktop_click {"id": 15} Done.': never speak a call written as text.
             text = re.sub(r"\b[a-z]+_[a-z_]+\s*\{[^{}]*\}\s*", "", text).strip()
-            if not live and text and not text.startswith("<"):
-                yield (" " if shown else "") + text
-                shown = True
+            # The language guard, on the whole finished answer (plan point
+            # B): one retry in the target language, then whatever there is
+            # stands — the held-back text was never yielded, so the user
+            # hears only the corrected answer.
+            if text:
+                text = _language_retry_stream(convo, text, target, own_browser)
             # The model sometimes only *announces* an action ("Opening GitHub now",
             # "Done." with no tool used) and stops. Tell it once to actually do it.
             if not nudged and (
@@ -3231,7 +3490,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                     },
                 ]
                 continue
+            if text and not text.startswith("<"):
+                yield (" " if shown else "") + text
+                shown = True
             return
+        if pending:  # a tool round's own words, flushed as they were held
+            yield "".join(pending)
+            shown = True
         convo.append(
             {
                 "role": "assistant",
@@ -3315,7 +3580,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         or (
             "Zastavil som sa pred dokončením a ďalej som nepokročil. "
             "Povedz mi, aby som pokračoval, a skúsim to znova."
-            if _reply_is_slovak()
+            if target == "sk" or (target is None and _reply_is_slovak())
             else "I ran out of steps before finishing that. Ask me to continue."
         )
     )

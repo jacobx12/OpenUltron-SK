@@ -29,6 +29,8 @@ import {
   getMemoryStats,
   getInferenceSource,
   setInferenceSource,
+  getConnectionSettings,
+  saveConnectionSettings,
   getCloudKeyStatus,
   saveCloudKey,
   fetchToolCredentialStatus,
@@ -40,6 +42,41 @@ import {
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
 import { AiConnectionSettings } from '../components/AiConnectionSettings';
+import { ATLAS_ENV_KEY, CONNECTION_BY_ENV_KEY } from '../lib/cloudModels';
+
+/** The one key store for provider API keys (PC 1.4.0, plan point E):
+ * the server's connection settings (cloud-keys.env) — the same store
+ * the Cloud Models panel and the "AI and connection" section read and
+ * write. The connection provider a Settings key row belongs to, derived
+ * from its env key name; Atlas Cloud is the key-only extra entry there.
+ * Returns null for keys that are not provider keys (tool keys). */
+export function connectionProviderForKey(keyName: string): string | null {
+  if (keyName === ATLAS_ENV_KEY) return 'atlascloud';
+  return CONNECTION_BY_ENV_KEY[keyName] ?? null;
+}
+
+/** Read a provider key's state (set + masked) from the connection
+ * settings — never from Tauri secure storage. */
+export async function connectionKeyEntry(keyName: string) {
+  const provider = connectionProviderForKey(keyName);
+  if (!provider) return undefined;
+  const state = await getConnectionSettings();
+  return provider === 'atlascloud'
+    ? state.extra_keys.find((k) => k.name === 'atlascloud')
+    : state.providers.find((p) => p.name === provider);
+}
+
+/** Save (or, with an empty value, remove) a provider key through the
+ * connection settings, so every part of the app sees the same key. */
+export async function saveConnectionKey(keyName: string, value: string) {
+  const provider = connectionProviderForKey(keyName);
+  if (!provider) throw new Error('Not a connection provider key');
+  if (provider === 'atlascloud') {
+    await saveConnectionSettings({ atlascloud_api_key: value });
+  } else {
+    await saveConnectionSettings({ api_key_provider: provider, api_key: value });
+  }
+}
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
@@ -77,10 +114,16 @@ function ApiKeyInput({
   const [value, setValue] = useState('');
   const [saved, setSaved] = useState(false);
   const [hasKey, setHasKey] = useState(false);
+  const [keyMasked, setKeyMasked] = useState('');
   const [error, setError] = useState('');
-  const desktopKeyStorage = isTauri();
-  const serverToolStorage = !desktopKeyStorage && !!toolName;
-  const canManage = desktopKeyStorage || serverToolStorage;
+  // Provider keys live in the connection settings (cloud-keys.env) —
+  // the same store as everywhere else, in the desktop app too; Tauri
+  // secure storage is no longer a second key store. Only tool keys
+  // (toolName) keep the tool-credential path below.
+  const connectionProvider = connectionProviderForKey(keyName);
+  const desktopKeyStorage = isTauri() && !connectionProvider;
+  const serverToolStorage = !desktopKeyStorage && !connectionProvider && !!toolName;
+  const canManage = !!connectionProvider || desktopKeyStorage || serverToolStorage;
 
   const refresh = useCallback(async () => {
     if (!canManage) {
@@ -88,14 +131,22 @@ function ApiKeyInput({
       return;
     }
     try {
-      const status = desktopKeyStorage
-        ? await getCloudKeyStatus()
-        : await fetchToolCredentialStatus(toolName!);
-      setHasKey(!!status[keyName]);
+      if (connectionProvider) {
+        const entry = await connectionKeyEntry(keyName);
+        setHasKey(!!entry?.key_set);
+        setKeyMasked(entry?.key_masked ?? '');
+      } else if (desktopKeyStorage) {
+        // Tool keys only — provider keys never reach this branch.
+        const status = await getCloudKeyStatus();
+        setHasKey(!!status[keyName]);
+      } else {
+        const status = await fetchToolCredentialStatus(toolName!);
+        setHasKey(!!status[keyName]);
+      }
     } catch {
       setHasKey(false);
     }
-  }, [canManage, desktopKeyStorage, keyName, toolName]);
+  }, [canManage, connectionProvider, desktopKeyStorage, keyName, toolName]);
 
   useEffect(() => {
     void refresh();
@@ -108,7 +159,9 @@ function ApiKeyInput({
     if (!next) return;
     setError('');
     try {
-      if (desktopKeyStorage) {
+      if (connectionProvider) {
+        await saveConnectionKey(keyName, next);
+      } else if (desktopKeyStorage) {
         await saveCloudKey(keyName, next);
       } else if (toolName) {
         await saveToolCredentials(toolName, { [keyName]: next });
@@ -128,7 +181,9 @@ function ApiKeyInput({
   const remove = async () => {
     setError('');
     try {
-      if (desktopKeyStorage) {
+      if (connectionProvider) {
+        await saveConnectionKey(keyName, '');
+      } else if (desktopKeyStorage) {
         await saveCloudKey(keyName, '');
       } else if (toolName) {
         await deleteToolCredential(toolName, keyName);
@@ -137,6 +192,7 @@ function ApiKeyInput({
       }
       setValue('');
       setHasKey(false);
+      setKeyMasked('');
       setSaved(true);
       window.dispatchEvent(new Event(CLOUD_KEY_STATUS_CHANGED));
       setTimeout(() => setSaved(false), 2000);
@@ -152,7 +208,7 @@ function ApiKeyInput({
         value={value}
         onChange={e => setValue(e.target.value)}
         onBlur={() => { if (value.trim()) void save(value); }}
-        placeholder={hasKey ? (desktopKeyStorage ? tr("Saved in secure storage") : tr("Saved by local server")) : placeholder}
+        placeholder={hasKey ? (connectionProvider ? `${tr("Saved")}: ${keyMasked}` : desktopKeyStorage ? tr("Saved in secure storage") : tr("Saved by local server")) : placeholder}
         disabled={!canManage}
         className="w-48 px-2 py-1 rounded text-xs"
         style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
@@ -173,20 +229,17 @@ function ApiKeyInput({
 
 function CloudProviderStatus({ label, keyName }: { label: string; keyName: string }) {
   const [hasKey, setHasKey] = useState(false);
-  const desktopKeyStorage = isTauri();
 
   const refresh = useCallback(async () => {
-    if (!desktopKeyStorage) {
-      setHasKey(false);
-      return;
-    }
+    // The same one store as the key inputs below: the connection
+    // settings (cloud-keys.env), not Tauri secure storage.
     try {
-      const status = await getCloudKeyStatus();
-      setHasKey(!!status[keyName]);
+      const entry = await connectionKeyEntry(keyName);
+      setHasKey(!!entry?.key_set);
     } catch {
       setHasKey(false);
     }
-  }, [desktopKeyStorage, keyName]);
+  }, [keyName]);
 
   useEffect(() => {
     void refresh();

@@ -1,10 +1,21 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** OpenUltronu 1.3.0 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.4.0 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
 free AI kľúče aj ostatné jazyky. Navyše je slovenčina.
+
+**Nové v 1.4.0 — správy bez vymýšľania, jazyk podľa teba a poriadok
+v modeloch:** odpoveď na otázku o správach skladá samotná appka z
+výsledkov vyhľadávania (titulok, zdroj, dátum) — model si už nemôže
+nič domyslieť a keď sa nič aktuálne nenájde, appka to povie na rovinu.
+Ultron odpovedá v jazyku tvojej poslednej správy: píšeš po anglicky,
+odpovie po anglicky, píšeš po slovensky, odpovie po slovensky. A v
+desktop rozhraní sa cloud modely už nepokúšajú načítať cez lokálnu
+Ollamu (koniec chyby „Preload failed: 404") a kľúče majú jediné
+úložisko. Podrobnosti sú v sekcii „Novinky vo verzii 1.4.0" na konci
+návodu.
 
 **Nové v 1.3.0 — reťaz mozgov a návrat klasického Pilota:** v nastaveniach
 je zoznam 1 až 5 mozgov v poradí — keď jeden zlyhá, odpovie ďalší v poradí
@@ -228,3 +239,10 @@ tvoje AI kľúče z PC.
 - **Klasický Pilot je späť:** jediný Pilot v HUD je opäť pôvodný **Režim Pilot**; vision Pilot PC je z rozhrania úplne odstránený (žiadne tlačidlo ani hlasový spúšťač). Klasický Pilot už nemá **žiadne** áno/nie potvrdenia — kroky rovno vykonáva, zastavíš ho len ty (Stop / dvojité Esc / pohyb myši). Pri zapnutej slovenčine sú jeho hlásenia a pokyn modelu po slovensky; samotné príkazové riadky modelu zostávajú v príkazovom jazyku Pilota.
 - **Všetci poskytovatelia vo výbere modelov:** zoznam nainštalovaných modelov v palete (Ctrl+K) už neukazuje len modely jedného poskytovateľa — pod zoznamom pribudli skupiny všetkých nakonfigurovaných poskytovateľov (OpenAI, OpenRouter zo živého katalógu, Google, Anthropic, Atlas Cloud, NVIDIA aj lokálna Ollama) v jednom vyhľadávateľnom zozname, každý model s odznakom poskytovateľa a odznakom Zadarmo/cenou. Poskytovateľ bez uloženého kľúča je sivý s poznámkou „Chýba kľúč“ (OpenRouter katalóg je verejný, ten vidíš vždy). Klik na model z iného poskytovateľa ho nastaví ako mozog (prvý v reťazi) cez tie isté nastavenia pripojenia a platí hneď; záložka **Stiahnuť** (Ollama) zostáva bez zmeny.
 - **Správy fungujú:** otázka na správy/novinky (po slovensky aj anglicky, aj s témou — napr. „najnovšie správy o Kube a USA“) ide rovno do webového vyhľadávania a odpoveď vzniká zo skutočných nájdených titulkov. Opravená je aj agentná slučka: keď model vyhľadávanie len ohlási textom namiesto volania nástroja, appka ho vykoná zaňho a výsledky mu vráti na zhrnutie. Keď vyhľadávanie nič nenájde, Ultron to povie na rovinu namiesto tichého zastavenia.
+
+## Novinky vo verzii 1.4.0
+
+- **Správy skladá appka, nie model:** odpoveď na otázku o správach sa skladá priamo z výsledkov webového vyhľadávania — zoznam titulkov so zdrojom a dátumom (ak ho výsledok nesie). Model odpoveď neprepisuje ani nedopĺňa, takže si nemôže domyslieť udalosti, ktoré sa nestali. Každá nová otázka na správy znamená nové vyhľadávanie; staršie odpovede v rozhovore nie sú zdrojom faktov. Keď vyhľadávanie k téme nič aktuálne neprinesie, Ultron to povie na rovinu („k tejto téme som teraz nič nové nenašiel“) namiesto vymysleného príbehu.
+- **Jazyk odpovede = jazyk tvojej správy:** Ultron odpovedá v jazyku, v akom si napísal poslednú správu — po slovensky po slovensky, po anglicky po anglicky, a to aj pri zapnutom prepínači Slovenčina (ten znamená slovenské prostredie, nie zákaz angličtiny). Keď sa jazyk z krátkej správy nedá určiť, platí slovenčina. Ak model aj tak odpovie v zlom jazyku (vrátane anglickej frázy „I cannot understand your request“), Ultron sa raz prepýta a odpoveď opraví; tá fráza sa k tebe po slovensky nedostane.
+- **Cloud modely sa nenačítavajú cez Ollamu:** v desktop rozhraní (paleta modelov) sa cloud modely (NVIDIA, OpenRouter, Google, OpenAI a ďalší) nastavujú rovno ako mozog cez nastavenia pripojenia — žiadne prednačítanie cez lokálnu Ollamu, takže chyba „Preload failed: 404“ je preč. Prednačítanie cez Ollamu patrí len skutočne lokálnym modelom, ktoré máš stiahnuté.
+- **Jedno úložisko kľúčov:** API kľúče poskytovateľov sa ukladajú len na jedno miesto (nastavenia pripojenia na serveri — cloud-keys.env). Aj stará sekcia kľúčov v nastaveniach desktop appky číta a zapisuje tam: keď kľúč niekde zmeníš alebo odstrániš, platí to všade (nastavenia, panel Cloud Models aj výber modelov).
