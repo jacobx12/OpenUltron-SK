@@ -1293,6 +1293,9 @@ export interface ConnectionSettings {
    * key is that provider's own. Empty provider = not set (the built-in
    * vision list and the local model rule, as before). */
   vision: { provider: string; model: string };
+  /** Pilot switches (1.4.2): confirmations before acting, and muting the
+   * spoken step announcements. Absent on older servers = both off. */
+  pilot?: { confirm: boolean; muted: boolean };
   slovak: boolean;
   gmail_address: string;
   gmail_password_set: boolean;
@@ -1317,6 +1320,8 @@ export interface ConnectionSave {
   brains?: Array<{ provider: string; model: string; enabled: boolean }>;
   vision_provider?: string;
   vision_model?: string;
+  pilot_confirm?: boolean;
+  pilot_muted?: boolean;
   slovak?: boolean;
   gmail_address?: string;
   gmail_app_password?: string | null;

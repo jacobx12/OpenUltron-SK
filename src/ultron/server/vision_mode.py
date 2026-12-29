@@ -45,6 +45,13 @@ CLOUD = [
     ),
 ]
 
+# Said when no vision model can answer: the local model is switched off in
+# the brain chain and no cloud vision model answered (or none is set).
+NO_LOCAL_VISION_TEXT = (
+    "Čítanie obrazovky nemá dostupný model: lokálny model je vypnutý "
+    "a cloud vision model neodpovedal alebo nie je nastavený."
+)
+
 PROMPT = (
     "You are the eyes of a voice assistant, looking through the user's webcam. "
     'The user said: "{q}". Answer what they asked from the image, directly. '
@@ -150,6 +157,15 @@ def look(
             logger.warning("Vision %s failed: %s", model, type(exc).__name__)
     if not local:
         return ""
+    from ultron.server import ultron_brain
+
+    if not ultron_brain.local_slot_enabled():
+        # The local brain is switched off or removed from the chain: the
+        # Ollama backup is not Ultron's to use any more (PC 1.4.2). Say so
+        # honestly instead of silently calling localhost:11434 — in
+        # cloud-only mode a cloud vision model was already tried above,
+        # and without one there is simply no model that can read the image.
+        return NO_LOCAL_VISION_TEXT
     from ultron.server.assistant_tools import LOCAL_URL, VISION_KEEP, vision_model
 
     r = httpx.post(

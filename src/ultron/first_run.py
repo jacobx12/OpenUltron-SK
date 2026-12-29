@@ -239,6 +239,32 @@ class LocalModel:
     vision: bool | None  # can it read images? None: this Ollama doesn't say
 
 
+def cloud_only(values: dict[str, str]) -> bool:
+    """A cloud-only setup (PC 1.4.2): no switched-on local brain in the
+    stored chain, and a cloud vision model picked (ULTRON_VISION_PROVIDER +
+    ULTRON_VISION_CLOUD_MODEL). In this mode nothing may call Ollama: no
+    local answers, no local screen reading, no startup probe of it. A setup
+    with no stored chain is the legacy one — it carries the local fallback,
+    so it is never cloud-only."""
+    try:
+        slots = json.loads(values.get("ULTRON_BRAINS", "") or "")
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(slots, list) or not slots:
+        return False
+    for slot in slots:
+        if (
+            isinstance(slot, dict)
+            and str(slot.get("provider", "")).strip().lower() == "local"
+            and slot.get("enabled", True)
+        ):
+            return False
+    return bool(
+        values.get("ULTRON_VISION_PROVIDER", "").strip()
+        and values.get("ULTRON_VISION_CLOUD_MODEL", "").strip()
+    )
+
+
 def ollama_url(text: str | None = None) -> str:
     """A full Ollama address from what people type, or from OLLAMA_HOST when text is
     None: 'localhost', '192.168.1.20', ':11435' and '0.0.0.0:11434' (a server bind
@@ -348,6 +374,66 @@ def omniroute_installed() -> bool:
     if appdata and (Path(appdata) / "npm" / "omniroute.cmd").exists():
         return True
     return shutil.which("omniroute") is not None
+
+
+def fold_chain_pick(
+    v: dict[str, str],
+    provider: str,
+    model: str | None,
+    local_model: str | None,
+) -> bool:
+    """Fold a setup wizard's answers into the stored brain chain in *v*
+    (in place). True when a chain was stored and now carries the answers.
+
+    The chain is the one source of truth (PC 1.4.2): a wizard may change
+    only what it asks — the AI it asked about becomes slot 1 (the rest of
+    the chain keeps its places, no duplicate), the local model it asked
+    about renames the chain's local slot, and a "local only" answer keeps
+    only the local slot(s). The legacy keys are then re-derived FROM the
+    chain (chain → legacy, the only direction legacy sync may run), so a
+    later migration can never rebuild the chain out of stale legacy keys
+    and undo what the user saved in Settings. No model is invented here:
+    an answer left empty stays an empty slot model, never the provider's
+    default."""
+    from ultron.server.ultron_brain import LOCAL_PROVIDER, MAX_BRAINS, parse_chain
+
+    slots = parse_chain(v.get("ULTRON_BRAINS", ""))
+    if slots is None:
+        return False
+    if provider == "" and model is None:
+        # "Local only": no cloud brain at all — the local slot(s) are the chain.
+        slots = [s for s in slots if s["provider"] == LOCAL_PROVIDER] or [
+            {
+                "provider": LOCAL_PROVIDER,
+                "model": local_model or "",
+                "enabled": True,
+            }
+        ]
+    elif provider or model is not None:
+        first = {"provider": provider, "model": model or "", "enabled": True}
+        rest = [
+            s
+            for s in slots
+            if not (s["provider"] == first["provider"] and s["model"] == first["model"])
+        ]
+        slots = [first, *rest][:MAX_BRAINS]
+    if local_model:
+        done = False
+        folded = []
+        for s in slots:
+            if s["provider"] == LOCAL_PROVIDER and not done:
+                s = {**s, "model": local_model}
+                done = True
+            folded.append(s)
+        slots = folded
+    v["ULTRON_BRAINS"] = json.dumps(slots, ensure_ascii=False)
+    cloud = next((s for s in slots if s["provider"] != LOCAL_PROVIDER), None)
+    v["ULTRON_PROVIDER"] = cloud["provider"] if cloud else ""
+    v["ULTRON_BRAIN_MODEL"] = cloud["model"] if cloud else ""
+    local = next((s for s in slots if s["provider"] == LOCAL_PROVIDER), None)
+    if local is not None:
+        v["OMNIROUTE_LOCAL_FALLBACK"] = local["model"]
+    return True
 
 
 # -- the questions ------------------------------------------------------------------
@@ -659,6 +745,17 @@ def run(
         choice = _ai(ask, secret, say, v)
         _ollama(ask, say, v, local_only=not choice.provider and not choice.omniroute)
         _extras(ask, secret, say, v)
+        # A stored brain chain stays the setup (PC 1.4.2): the answers
+        # above were written to the legacy keys, so fold them into the
+        # chain and let the legacy keys follow it — never the reverse.
+        fold_chain_pick(
+            v,
+            choice.provider,
+            v.get("ULTRON_BRAIN_MODEL", "")
+            if (choice.provider or choice.omniroute)
+            else None,
+            v.get("OMNIROUTE_LOCAL_FALLBACK", "").strip() or None,
+        )
     except (Skip, KeyboardInterrupt, EOFError):
         say("")
         say("Setup skipped.")

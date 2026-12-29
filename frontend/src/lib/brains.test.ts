@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import {
   addBrain,
   canAddBrain,
+  chainPreset,
+  CHAIN_PRESETS,
+  LOCAL_PROVIDER,
   MAX_BRAINS,
   moveBrain,
   removeBrain,
@@ -79,6 +82,40 @@ describe('the brain chain list', () => {
     const byModel = setBrainModel(start, 1, 'qwen3.5:4b');
     expect(byModel[1].model).toBe('qwen3.5:4b');
     expect(byModel[0]).toEqual(start[0]);
+  });
+
+  it('fills the form with the Cloud + local backup preset — the default chain', () => {
+    // The preset button's whole job: setBrains(chainPreset('cloudLocal')).
+    // It must match the backend's DEFAULT_CHAIN slot for slot.
+    expect(chainPreset('cloudLocal')).toEqual([
+      { provider: 'nvidia', model: 'nvidia/nemotron-3.5-super-vl-120b-a12b', enabled: true },
+      { provider: 'nvidia', model: 'google/gemma-3-12b-it', enabled: true },
+      { provider: 'nvidia', model: 'nvidia/nemotron-3.5-lightning-30b-a3b', enabled: true },
+      { provider: LOCAL_PROVIDER, model: 'qwen3.5:9b', enabled: true },
+    ]);
+  });
+
+  it('fills the form with no local slot for the Cloud only preset', () => {
+    const slots = chainPreset('cloudOnly');
+    expect(slots).toHaveLength(3);
+    expect(slots.some((s) => s.provider === LOCAL_PROVIDER)).toBe(false);
+    expect(slots.every((s) => s.provider === 'nvidia' && s.enabled)).toBe(true);
+  });
+
+  it('fills the form with just the local slot for the Local only preset', () => {
+    expect(chainPreset('localOnly')).toEqual([
+      { provider: LOCAL_PROVIDER, model: 'qwen3.5:9b', enabled: true },
+    ]);
+  });
+
+  it('hands out copies: editing the filled form never mutates a preset', () => {
+    const slots = chainPreset('cloudOnly');
+    slots[0].model = 'typed-over';
+    slots.pop();
+    expect(CHAIN_PRESETS.cloudOnly[0].model).toBe(
+      'nvidia/nemotron-3.5-super-vl-120b-a12b',
+    );
+    expect(chainPreset('cloudOnly')).toHaveLength(3);
   });
 
   it('keeps the vision pick to models that take images', () => {

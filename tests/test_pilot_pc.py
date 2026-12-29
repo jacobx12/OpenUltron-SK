@@ -108,11 +108,10 @@ def test_speed_words_slovak_and_english(monkeypatch):
     assert pc.STATE["speed"] == "deliberate"
 
 
-def test_pilot_language_gained_drag():
-    assert pilot_mode.parse('drag "report.pdf" "Archive"') == (
-        "drag",
-        {"source": "report.pdf", "target": "Archive"},
-    )
+def test_pilot_language_has_no_drag():
+    # 1.4.2: the classic Pilot is back on the upstream command language,
+    # which has no drag (the desktop_drag tool stays for normal chat).
+    assert pilot_mode.parse('drag "report.pdf" "Archive"') is None
     assert pilot_mode.parse('drag "only one"') is None
 
 

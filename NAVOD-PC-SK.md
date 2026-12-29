@@ -1,10 +1,24 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** OpenUltronu 1.4.1 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.4.2 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
 free AI kľúče aj ostatné jazyky. Navyše je slovenčina.
+
+**Nové v 1.4.2 — Pilot je späť originálny a reťaz mozgov pod
+kontrolou:** klasický Pilot je obnovený na presnú podobu z originálu
+OpenUltronu (20 krokov, čítanie aj kreslených okien, ochrana pred
+opakovaným klikaním na to isté) — v 1.4.0 bol v balíku starší a
+neúplný. Potvrdzovania a hlásenia Pilota si po novom prepneš sám v
+**AI a pripojenie** (predvolene: bez potvrdzovaní, hlásenia nahlas).
+Reťaz mozgov sa ukladá natrvalo a nikto iný ju neprepíše, lokálny
+mozog je vždy až posledný a v paneli **Systém** vidíš aj riadok
+**Pokusy mozgov** — prečo sa preplo. Appka vie bežať aj čisto na
+cloude bez Ollamy, hlas číta odpovede jazykom odpovede, panel
+Aktivity je čitateľný a tá istá vyslovená veta sa nespracuje
+dvakrát. Podrobnosti sú v sekcii „Novinky vo verzii 1.4.2" na konci
+návodu.
 
 **Nové v 1.4.1 — opravy buildu a uložených chatov:** frontend sa už
 zostaví bez chýb aj príkazom `npm run build` (verzia 1.4.0 hlásila na
@@ -82,6 +96,18 @@ po slovensky, bez terminálu a bez ručného editovania súborov:
   Tlačidlom **Pridať mozog** pridáš ďalší, najviac 5. Tvoje doterajšie
   nastavenie (hlavný poskytovateľ + Ollama záloha) sa pri prvom spustení
   samo prevedie na mozog 1 a mozog 2 — nič sa nestratí.
+  Uložená reťaz je jediný zdroj pravdy: mení sa len tu v **AI a
+  pripojenie** (a vedomým klikom na model v palete, ktorý ho dá na
+  1. miesto) — žiadne iné nastavenie, sprievodca ani reštart ju
+  neprepíše a žiadny mozog si sám nedoplní model poskytovateľa.
+- **Prednastavené reťaze (nové v 1.4.2)** — nad zoznamom mozgov sú tri
+  tlačidlá: **Cloud + lokálna záloha** (NVIDIA Super VL, NVIDIA Gemma
+  3 12B, NVIDIA Lightning a lokálny `qwen3.5:9b` — presne táto reťaz sa
+  nastaví aj sama pri čerstvej inštalácii), **Len cloud** (tie isté tri
+  cloudové mozgy bez lokálneho) a **Len lokálne** (len lokálny
+  `qwen3.5:9b`). Klik len vyplní formulár — nič sa hneď neukladá,
+  reťaz sa zapíše až tlačidlom **Uložiť**, a prednastavenie nikdy samo
+  neprepíše reťaz, ktorú už máš uloženú.
 - **API kľúč** — pri každom mozgovi je pole na kľúč jeho poskytovateľa
   a **Test**: appka kľúč skutočne overí u providera a povie, či funguje. Vedľa poľa je **oko** — prepne
   pole na viditeľný text, aby si si skontroloval, čo si vložil (to isté
@@ -264,3 +290,25 @@ tvoje AI kľúče z PC.
 - **Karta Pilota je späť v správnej podobe:** po ťuknutí na Pilota sa ukáže karta s vysvetlením a tlačidlom štartu (rovnaká karta, akú má originál) — vykresľuje ju stránka, nie HUD.
 - **Štart bez hlasu prehliadača nepadá:** na Linuxe a vo WebView, kde prehliadač nemá vlastný hlas (speechSynthesis), appka s uloženým „browser" hlasom pri štarte spadla. Po novom sa taký hlas sám prepne na hlas Ultrona.
 - **Doplnená slovenčina:** chýbajúce slovenské preklady pre panel chatov a ďalšie hlášky sú doplnené; kontrola pokrytia slovníka je zelená.
+
+## Novinky vo verzii 1.4.2
+
+- **Pilot je obnovený na originál:** klasický Režim Pilot je presne ten z pôvodného OpenUltronu — 20 krokov na úlohu (predtým 8), čítanie textu aj z okien, ktoré si kreslia vlastné rozhranie (OCR), správne čítanie obrazovky aj pri minimalizovaných Store aplikáciách, ochrana pred opakovaným klikaním na cieľ, ktorý nereaguje, a nápoveda modelu po zlej odpovedi. Vo verzii 1.4.0 bol v balíku starší neúplný Pilot, preto nešiel ako originál. Z našich vecí zostali len slovenské hlásenia a prepínače nižšie.
+- **Dva prepínače Pilota (v AI a pripojenie, sekcia Pilot):** **Potvrdzovania pred akciou** — zapnuté: Pilot sa pred krokom, ktorý niečo odošle, zmaže alebo kúpi, najprv spýta (pôvodné správanie originálu); vypnuté (predvolené): kroky idú rovno ako doteraz. **Stíšiť hlásenia Pilota** — zapnuté: Pilot počas práce nehovorí kroky nahlas; texty v chate a stavové hlásenia na obrazovke zostávajú. Oba prepínače platia hneď, bez reštartu, a štartovací výpis ich stav ukazuje.
+- **Reťaz mozgov: poradie, trvalosť a Hybrid:** lokálny mozog je vždy až úplne posledný — nastúpi len po reálnom zlyhaní všetkých cloud mozgov (chyba, timeout, prázdna odpoveď), aj v Hybrid režime a aj keď je v zozname uložený v strede. Uložená reťaz je jediný zdroj pravdy: sprievodca, paleta ani reštart ju neprepíšu a žiadny mozog si sám nedoplní predvolený model poskytovateľa (to bol dôvod, prečo sa v reťazi objavoval Lightning). Režim v paneli Systém sa odvodzuje od reťaze, nie od starých sond. Nové sú aj **prednastavené reťaze** a riadok **Pokusy mozgov** — pozri časti vyššie a nižšie.
+- **Hlas nasleduje jazyk odpovede:** Ultron číta odpoveď hlasom jazyka, v ktorom odpovedá — slovenskú odpoveď po slovensky, anglickú anglickým hlasom podľa zvolenej varianty (britská/americká/indická), a rovnako aj ostatné jazyky, pre ktoré má hlas. Ručne zvolený hlas platí ďalej, ale len pre svoj jazyk: keď sa jazyk rozhovoru prepne, hlas sa prepne s ním. Keď pre jazyk odpovede hlas nie je, použije sa najbližší dostupný.
+- **Panel Aktivity je čitateľný:** záznamy nástrojov (napr. webové vyhľadávanie) ukazujú ľudský súhrn — čo sa hľadalo, koľko výsledkov prišlo a ich titulky so zdrojmi. Surové dáta (JSON a interné obálky) sú až v rozbaľovacom detaile „Zobraziť surové dáta".
+- **Tá istá veta sa nespracuje dvakrát:** v hands-free režime sa rovnaká vyslovená veta v krátkom slede (a počas prehrávania odpovede) spracuje len raz, takže sa otázka ani odpoveď neopakujú viackrát za sebou. Po pár sekundách sa tá istá otázka dá normálne položiť znova.
+
+## Pokusy mozgov v paneli Systém
+
+Keď Ultron odpovie, v HUD v paneli **Systém** (vpravo) pod riadkom **Mozog** nájdeš aj riadok **Pokusy mozgov**: ktoré mozgy z reťaze sa pri poslednej odpovedi skúšali, v akom poradí a s akým výsledkom — napr. „NVIDIA · Super VL: chyba: timeout 30 s → OpenRouter · Gemma: odpovedal". Mozog, ktorý nemá kľúč, sa nevolá a je zapísaný ako „preskočený: chýba kľúč". Lokálny mozog je v poradí pokusov vždy úplne posledný — nastúpi, až keď všetky cloud mozgy reálne zlyhajú (chyba, timeout alebo prázdna odpoveď), aj keď ho máš v nastaveniach uloženého v strede zoznamu.
+
+## Prevádzka bez lokálneho modelu (len cloud)
+
+Ultron vie bežať čisto na cloude, bez nainštalovanej Ollamy:
+
+1. V **Settings → AI a pripojenie** lokálny mozog v reťazi **vypni** (prepínač) alebo ho **odstráň** (ikona koša).
+2. Tam istým spôsobom nastav **vision model na cloud**: poskytovateľ + cloud model (napr. NVIDIA · Super VL).
+
+V tomto režime nič nevolá Ollamu (localhost:11434) — odpovede mozgu, Pilot, čítanie obrazovky ani štartovacie kontroly. Pri štarte sa neprítomnosť Ollamy hlási neutrálne („Lokálny model vypnutý (len cloud)"), nie ako chyba. Čo potom nefunguje: **offline odpovede bez internetu** — keď vypadne internet alebo všetky cloud mozgy, nemá kto odpovedať, lebo lokálna záloha je vypnutá. Ak vision model nenastavíš na cloud a lokálny mozog je vypnutý, čítanie obrazovky nemá model a Ultron to povie na rovinu namiesto tichého pokusu o Ollamu.

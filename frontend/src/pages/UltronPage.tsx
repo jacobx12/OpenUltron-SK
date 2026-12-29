@@ -7,7 +7,9 @@ import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio 
 import { cameraCommand, checkLink, dropQueue, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, LOOK_SAID_SK, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { deleteChat, MAIN, newChat, openChat, readChats, renameChat, saveTurn, setLines, switchChat, type ChatLine, type Chats } from '../lib/chats';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
-import { isHindi, isSlovak, replyIn, replyLanguage } from '../lib/language';
+import { replyIn, replyLanguage } from '../lib/language';
+import { pickVoiceForLang, replyLangFor } from '../lib/voiceLang';
+import { summarizeAction } from '../lib/activity';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
@@ -254,12 +256,13 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
   }
 }
 
-/** Ultron's voice from the local server (deep neural voice + metallic effect). */
-async function ultronSpeech(text: string, signal?: AbortSignal): Promise<Blob> {
+/** Ultron's voice from the local server (deep neural voice + metallic effect).
+ * `lang` is the language of this reply: the server's voice follows it. */
+async function ultronSpeech(text: string, signal?: AbortSignal, lang?: string): Promise<Blob> {
   const r = await fetch(hub() + '/v1/ultron/speak', {
     method: tr("POST"),
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ text: text.slice(0, 1500) }),
+    body: JSON.stringify({ text: text.slice(0, 1500), lang }),
     signal,
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
@@ -540,6 +543,13 @@ export function UltronPage() {
     /** Which brain in the chain answered last (1.3.0), e.g. "OpenRouter ·
      * Super VL" — empty until the first answer. */
     brain?: string;
+    /** The last reply's brain attempts (1.4.2): every slot tried, in order,
+     * with its outcome — answered / error + reason / empty / skipped +
+     * reason — so a switch of brains is visible, not silent. */
+    brain_attempts?: {
+      answered_by: string;
+      attempts: { brain: string; provider: string; model: string; result: string; detail: string }[];
+    };
     gpu?: { name: string; util: number; vram_used: number; vram_total: number };
     test?: { state: string; done: number; total: number; section: string; at: number; end?: number; took?: number;
       checks?: { name: string; ok: boolean; section: string }[] } | null;
@@ -641,6 +651,8 @@ export function UltronPage() {
   const heardRef = useRef<(said: string) => void>(() => {});
   const awakeRef = useRef(0); // follow-ups skip the wake word until this time
   const spokenRef = useRef(''); // reply currently being spoken (echo filter)
+  const replyLangRef = useRef(''); // language of the current reply (from the user's last message): the voice follows it
+  const voiceOffRef = useRef(false); // a {"type":"voice","speak":false} frame mutes this reply's stream speech
   const spokeAtRef = useRef(0); // when Ultron last finished speaking
   const saidRef = useRef<{ at: number; text: string }[]>([]); // everything said in the last 20 s
   /** Ultron just finished (or was cut off): remember the words, like the desktop app does. */
@@ -1005,17 +1017,16 @@ export function UltronPage() {
       new Promise<void>((resolve) => {
         if (runId !== runIdRef.current) return resolve();
         const s = settingsRef.current;
-        // Hindi and Slovak need their own voice: an English one mangles them
-        const hindi = isHindi(text);
-        const slovak = !hindi && (s.lang === 'sk-SK' || isSlovak(text));
+        // The voice follows the language of the reply: Slovak is read by a
+        // Slovak voice, English by the chosen variant's voice, and so on. A
+        // hand-picked browser voice counts only for its own language.
+        const lang = replyLangFor(text, s.lang, replyLangRef.current);
         // Android's WebView has no speechSynthesis: the phone's own voice instead.
-        if (onPhone()) return void speakNative(text, hindi ? "hi-IN" : slovak ? "sk-SK" : s.lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
+        if (onPhone()) return void speakNative(text, lang, isMaleVoice(s.kokoroVoice), s.rate).catch(() => undefined).then(resolve);
         const u = new SpeechSynthesisUtterance(text);
-        const v = hindi ? speechSynthesis.getVoices().find((x) => x.lang === 'hi-IN')
-          : slovak ? speechSynthesis.getVoices().find((x) => /^sk/i.test(x.lang)) : pickBrowserVoice(s.browserVoice);
+        const v = pickVoiceForLang(speechSynthesis.getVoices(), lang, s.browserVoice);
         if (v) u.voice = v;
-        if (hindi) u.lang = 'hi-IN';
-        if (slovak) u.lang = 'sk-SK';
+        u.lang = lang;
         u.rate = s.rate;
         u.onend = u.onerror = () => resolve();
         speechSynthesis.speak(u);
@@ -1054,6 +1065,8 @@ export function UltronPage() {
       const s = settingsRef.current;
       orbRef.current.effort = 'easy';
       orbRef.current.tools = 0;
+      voiceOffRef.current = false; // every new reply starts unmuted; a voice frame in its stream may mute it
+      replyLangRef.current = replyLangFor(text, s.lang); // the reply mirrors this message's language; the voice follows it
       // A new question retires the last error: whatever it was about is over, and a
       // panel that outlives its failure reads as a current one (the X still works).
       setErrorReport(null);
@@ -1156,7 +1169,7 @@ export function UltronPage() {
           engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
             : engine === 'ultron'
-              ? ultronSpeech(clean, abort.signal).catch(() => null)
+              ? ultronSpeech(clean, abort.signal, replyLangFor(clean, s.lang, replyLangRef.current)).catch(() => null)
               : null;
         playing = playing.then(async () => {
           if (runId !== runIdRef.current) return;
@@ -1232,12 +1245,12 @@ export function UltronPage() {
         setLog((l) => [...l.slice(0, -1), { role: 'ultron', text: shown }]);
         let m: RegExpMatchArray | null;
         while ((m = pending.match(/^([\s\S]*?[.!?…।])(\s+)/))) {
-          speak(m[1]);
+          if (!voiceOffRef.current) speak(m[1]); // muted stream: text still shows, it just isn't spoken
           pending = pending.slice(m[0].length);
         }
         const clause = pending.length === full.length ? firstClause(pending) : ''; // nothing said yet
         if (clause) {
-          speak(clause);
+          if (!voiceOffRef.current) speak(clause);
           pending = pending.slice(clause.length);
         }
       };
@@ -1266,7 +1279,8 @@ export function UltronPage() {
           const onEvent = (ev: OrbEvent) => {
             if (runId !== runIdRef.current) return;
             const o = orbRef.current;
-            if (ev.type === 'effort') o.effort = ev.level;
+            if (ev.type === 'voice') voiceOffRef.current = !ev.speak;
+            else if (ev.type === 'effort') o.effort = ev.level;
             else if (ev.type === 'tool') {
               o.tools = Math.max(0, o.tools + (ev.phase === 'start' ? 1 : -1));
               // Ultron is about to drive the PC: shrink the camera to a floating window.
@@ -1351,7 +1365,7 @@ export function UltronPage() {
         if (!isSynced()) setLog((l) => l.slice(0, -1)); // standalone: keep the note saying why
         else setLog((l) => [...l.slice(0, -2), { role: 'system', text: `Ignored “${text}” (my own voice).` }]);
       }
-      speak(pending);
+      if (!voiceOffRef.current) speak(pending);
       await playing;
 
       if (runId !== runIdRef.current) return;
@@ -1388,7 +1402,7 @@ export function UltronPage() {
         if (runId !== runIdRef.current) return;
         if (s.engine !== 'browser') {
           const blob = await (s.engine === 'ultron'
-            ? ultronSpeech(part)
+            ? ultronSpeech(part, undefined, replyLangFor(part, s.lang, replyLangRef.current))
             : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
           if (blob) await playKokoro(blob, runId);
           else await playBrowser(part, runId);
@@ -1938,7 +1952,7 @@ export function UltronPage() {
                   <li key={a.ts}>
                     <b>{a.tool.replace(/_/g, ' ')}</b>
                     <time>{ago(a.ts)}</time>
-                    <span>{a.result.replace(/^UNTRUSTED DATA from ([^:]+):.*/s, '$1')}</span>
+                    <span>{summarizeAction(a).headline}</span>
                   </li>
                 ))}
               </ol>
@@ -2161,6 +2175,26 @@ export function UltronPage() {
             <dt>{tr("Model")}</dt>
             <dd title={stats?.model}>{stats?.model ? stats.model.split('/').pop() : settings.model === 'ultron-free' ? tr("Cloud · auto-fallback") : tr("Local only")}</dd>
             {stats?.brain && <><dt>{tr("Brain")}</dt><dd>{stats.brain}</dd></>}
+            {!!stats?.brain_attempts?.attempts?.length && (
+              <>
+                <dt>{tr("Brain attempts")}</dt>
+                <dd>
+                  {stats.brain_attempts.attempts
+                    .map((a) => {
+                      const outcome =
+                        a.result === 'answered'
+                          ? tr('answered')
+                          : a.result === 'empty'
+                            ? tr('empty answer')
+                            : a.result === 'skipped'
+                              ? `${tr('skipped')}: ${a.detail}`
+                              : `${tr('error')}: ${a.detail}`;
+                      return `${a.brain}: ${outcome}`;
+                    })
+                    .join(' → ')}
+                </dd>
+              </>
+            )}
             {stats?.gpu && <><dt>{tr("Graphics")}</dt><dd>{stats.gpu.name}</dd></>}
             <dt>{tr("Speed")}</dt>
             <dd>{!stats ? 'connecting…' : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : tr("no reply yet")}</dd>
@@ -2189,7 +2223,7 @@ export function UltronPage() {
                 <li key={a.ts}>
                   <b>{a.tool.replace(/_/g, ' ')}</b>
                   <time>{ago(a.ts)}</time>
-                  <span title={a.result}>{a.result.replace(/^UNTRUSTED DATA from ([^:]+):.*/s, '$1')}</span>
+                  <span>{summarizeAction(a).headline}</span>
                 </li>
               ))}
               {!stats?.actions?.length && <li className="jv-hint">{tr("Nothing yet. Ask me to do something.")}</li>}
@@ -2329,18 +2363,32 @@ export function UltronPage() {
             <p className="jv-hint">{tr("Every tool Ultron used, newest first. Secrets and codes are hidden.")}</p>
             {actions.length === 0 && <p className="jv-hint">{tr("Nothing yet.")}</p>}
             <ol>
-              {actions.map((a, i) => (
-                <li key={i}>
-                  <div>
-                    <b>{a.tool}</b>
-                    <time>
-                      {new Date(a.ts * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {a.channel}
-                    </time>
-                  </div>
-                  {a.args !== '{}' && <code>{a.args}</code>}
-                  <span>{a.result}</span>
-                </li>
-              ))}
+              {actions.map((a, i) => {
+                const sum = summarizeAction(a);
+                return (
+                  <li key={i}>
+                    <div>
+                      <b>{a.tool}</b>
+                      <time>
+                        {new Date(a.ts * 1000).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} · {a.channel}
+                      </time>
+                    </div>
+                    <span>{sum.headline}</span>
+                    {sum.lines.length > 0 && (
+                      <ul>
+                        {sum.lines.map((line, j) => (
+                          <li key={j}>{line}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <details>
+                      <summary>{tr("Show raw data")}</summary>
+                      {a.args !== '{}' && <code>{a.args}</code>}
+                      <span>{a.result}</span>
+                    </details>
+                  </li>
+                );
+              })}
             </ol>
           </aside>
         </div>

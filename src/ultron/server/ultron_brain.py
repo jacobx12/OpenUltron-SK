@@ -113,15 +113,50 @@ def _spare_model(url: str, model_id: str, exc: Exception) -> str:
     return SPARE_MODELS.get(model_id, "") if busy else ""
 
 
-def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
+# Direct providers that take reasoning_effort (tested 2026-12-21: without "none",
+# NVIDIA's Nemotron thought for 17 s, used the whole token limit and said nothing).
+_ACCEPT_REASONING_EFFORT = ("integrate.api.nvidia.com", "openrouter.ai")
+
+
+# OpenRouter models that answered 400 to reasoning_effort: asked again without it,
+# and not sent it again while Ultron runs, so later messages cost one request.
+_REASONING_EFFORT_REFUSED_MODELS: set[str] = set()
+
+
+def _accepts_reasoning_effort(
+    url: str, headers: dict[str, str], model: str = ""
+) -> bool:
     """Whether the endpoint understands ``reasoning_effort: "none"``.
 
     OmniRoute's combos accept it. Among direct providers, NVIDIA's hosted
     Nemotron models need it: without it they spend the token budget on hidden
-    reasoning and return empty content. Other providers differ, so keep
+    reasoning and return empty content. OpenRouter passes it on to its models,
+    except those that already refused it. Other providers differ, so keep
     omitting it there.
     """
-    return not headers or "integrate.api.nvidia.com" in url
+    if model in _REASONING_EFFORT_REFUSED_MODELS:
+        return False
+    return not headers or any(host in url for host in _ACCEPT_REASONING_EFFORT)
+
+
+def _refuses_reasoning_effort(url: str, response: httpx.Response) -> bool:
+    """Whether OpenRouter answered 400 because the model won't take reasoning_effort.
+    A streamed response must be read first."""
+    return (
+        "openrouter.ai" in url
+        and response.status_code == 400
+        and "reasoning" in response.text.lower()
+    )
+
+
+def _mark_reasoning_effort_refused(model: str) -> None:
+    """Send *model* no reasoning_effort from now on."""
+    _REASONING_EFFORT_REFUSED_MODELS.add(model)
+    logger.warning("%s refused reasoning_effort; asking again without it", model)
+
+
+class _ReasoningEffortRefused(Exception):
+    """A stream was refused for reasoning_effort: ask again without it."""
 
 
 def _endpoint_for(name: str, model: str) -> tuple[str, dict[str, str], str]:
@@ -220,22 +255,91 @@ def parse_chain(raw: str) -> list[dict[str, Any]] | None:
     return slots or None
 
 
+# The default chain for a fresh install (PC 1.4.2): three NVIDIA cloud
+# brains in the order that measured best, then the local model as the last
+# resort. Models and order only — never keys. This is the ONE definition;
+# migrate_chain below builds a fresh install's chain from it, and the
+# Settings page's preset buttons (frontend/src/lib/brains.ts,
+# CHAIN_PRESETS) carry a copy that must match it slot for slot.
+DEFAULT_CHAIN: list[dict[str, Any]] = [
+    {
+        "provider": "nvidia",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "enabled": True,
+    },
+    {"provider": "nvidia", "model": "google/gemma-3-12b-it", "enabled": True},
+    {
+        "provider": "nvidia",
+        "model": "nvidia/nemotron-3.5-lightning-30b-a3b",
+        "enabled": True,
+    },
+    {"provider": LOCAL_PROVIDER, "model": "qwen3.5:9b", "enabled": True},
+]
+
+
+def default_chain() -> list[dict[str, Any]]:
+    """A fresh copy of DEFAULT_CHAIN (callers may reorder or trim it)."""
+    return [dict(slot) for slot in DEFAULT_CHAIN]
+
+
+_LEGACY_KEYS = ("ULTRON_PROVIDER", "ULTRON_BRAIN_MODEL", "OMNIROUTE_LOCAL_FALLBACK")
+
+
+def _legacy_setup_usable(values: dict[str, str]) -> bool:
+    """Whether the pre-chain keys carry a setup worth migrating: a named
+    provider, a chosen brain model, or a chosen local fallback. A fresh
+    install is the one case that is NOT usable: its keys file is the
+    rendered template, which names every legacy key with an empty value
+    — present but empty. A dict that doesn't name the legacy keys at
+    all (a bare environment) keeps the pre-chain behaviour, as before."""
+    if not any(k in values for k in _LEGACY_KEYS):
+        return True
+    return any(values.get(k, "").strip() for k in _LEGACY_KEYS)
+
+
 def migrate_chain(values: dict[str, str]) -> list[dict[str, Any]]:
-    """The pre-chain setup as slots: the configured provider first (or the
-    OmniRoute route when none was named), the local fallback second — the
-    order the brain always used, so an untouched setup behaves as before."""
+    """The chain for a setup with none stored: the pre-chain setup read as
+    slots (the configured provider first, or the OmniRoute route when none
+    was named; the local fallback second — the order the brain always
+    used, so an untouched setup behaves as before), or DEFAULT_CHAIN when
+    there is no legacy setup to migrate. A slot's model is the one the
+    legacy keys name, verbatim: migration NEVER fills a slot with the
+    provider's default model — an empty model stays empty and resolves
+    the way it always did at call time, it is not written down as a
+    different model the user never picked."""
+    if not _legacy_setup_usable(values):
+        return default_chain()
     provider = values.get("ULTRON_PROVIDER", "").strip().lower()
     model = values.get("ULTRON_BRAIN_MODEL", "").strip()
     if provider in PROVIDERS:
-        first = {
-            "provider": provider,
-            "model": model or PROVIDERS[provider][2],
-            "enabled": True,
-        }
+        first = {"provider": provider, "model": model, "enabled": True}
     else:
         first = {"provider": "", "model": model or CLOUD_MODEL, "enabled": True}
     local = values.get("OMNIROUTE_LOCAL_FALLBACK", "").strip() or LOCAL_MODEL
     return [first, {"provider": LOCAL_PROVIDER, "model": local, "enabled": True}]
+
+
+def chain_with_local_model(
+    values: dict[str, str], model: str
+) -> str | None:
+    """ULTRON_BRAINS rewritten with the local slot's model changed, or
+    None when there is no stored chain or it has no local slot. The one
+    sanctioned way for a legacy-key writer (the doctor's local-model fix)
+    to change the local model without desyncing the chain: the chain is
+    the source of truth, the legacy key follows it — never the reverse."""
+    slots = parse_chain(values.get(CHAIN_ENV, ""))
+    if slots is None:
+        return None
+    changed = False
+    out = []
+    for slot in slots:
+        if slot["provider"] == LOCAL_PROVIDER and not changed:
+            slot = {**slot, "model": model}
+            changed = True
+        out.append(slot)
+    if not changed:
+        return None
+    return json.dumps(out, ensure_ascii=False)
 
 
 def brain_chain(values: dict[str, str] | None = None) -> list[dict[str, Any]]:
@@ -247,16 +351,33 @@ def brain_chain(values: dict[str, str] | None = None) -> list[dict[str, Any]]:
     parsed = parse_chain(os.environ.get(CHAIN_ENV, ""))
     if parsed is not None:
         return parsed
-    return migrate_chain(
-        {
-            k: os.environ.get(k, "")
-            for k in ("ULTRON_PROVIDER", "ULTRON_BRAIN_MODEL", "OMNIROUTE_LOCAL_FALLBACK")
-        }
-    )
+    if any(k in os.environ for k in _LEGACY_KEYS):
+        return migrate_chain({k: os.environ.get(k, "") for k in _LEGACY_KEYS})
+    # Nothing legacy in the environment either: the keys file is the
+    # setup — a fresh install's rendered file names every legacy key
+    # with an empty value, which is exactly what migrate_chain reads as
+    # "fresh" and answers with DEFAULT_CHAIN. No keys file at all keeps
+    # the pre-chain behaviour.
+    from ultron import first_run
+
+    file_values = first_run.read_keys()
+    return migrate_chain(file_values if file_values else {})
+
+
+def _local_last(slots: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The chain as the runtime tries it (PC 1.4.2): the stored order, except
+    local slots move to the very end. A local brain is the last resort — it
+    may answer only after every cloud slot really failed (error, timeout or
+    empty answer), even when the user stored it in the middle of the chain.
+    The Settings page still shows the stored order; only the trying is
+    reordered."""
+    return [s for s in slots if s["provider"] != LOCAL_PROVIDER] + [
+        s for s in slots if s["provider"] == LOCAL_PROVIDER
+    ]
 
 
 def _enabled_brains() -> list[dict[str, Any]]:
-    return [s for s in brain_chain() if s["enabled"]]
+    return _local_last([s for s in brain_chain() if s["enabled"]])
 
 
 _PROVIDER_TITLES = {"nvidia": "NVIDIA", "openrouter": "OpenRouter"}
@@ -278,6 +399,154 @@ def brain_label(slot: dict[str, Any]) -> str:
 def _note_brain(slot: dict[str, Any], model: str, ms: int) -> None:
     """Remember which brain answered, for the HUD's System card."""
     _BRAIN.update(model=model, ms=ms, brain=brain_label(slot))
+
+
+# -- cloud-only mode (PC 1.4.2) ------------------------------------------------
+# The local slot switched off or removed from the chain, with a cloud vision
+# model picked: the PC then runs purely on the cloud and NO path may call
+# Ollama (localhost:11434) — not the brain, not the Pilot's local fallback
+# (it streams through _local_stream below, so the guard lives there), not
+# screen reading, not startup checks. first_run.cloud_only is the same
+# verdict for a keys dict; this one reads the live chain, so a Settings save
+# applies at once.
+
+
+def local_slot_enabled(values: dict[str, str] | None = None) -> bool:
+    """Whether a local (Ollama) brain is switched on in the chain in force."""
+    return any(
+        s["enabled"] and s["provider"] == LOCAL_PROVIDER for s in brain_chain(values)
+    )
+
+
+def cloud_only_mode(values: dict[str, str] | None = None) -> bool:
+    """Cloud-only: no switched-on local slot, and a cloud vision model set."""
+    if local_slot_enabled(values):
+        return False
+    if values is None:
+        values = {
+            k: os.environ.get(k, "")
+            for k in ("ULTRON_VISION_PROVIDER", "ULTRON_VISION_CLOUD_MODEL")
+        }
+    provider = values.get("ULTRON_VISION_PROVIDER", "").strip().lower()
+    return bool(provider in PROVIDERS and values.get("ULTRON_VISION_CLOUD_MODEL", "").strip())
+
+
+def _guard_no_local() -> None:
+    """Stop a local (Ollama) call before it is made, in cloud-only mode.
+
+    Every local answer path funnels through _local/_local_stream, so the
+    guard lives there: the Pilot's local fallback, the single-route
+    fallbacks and the chain's own local slot (which cloud-only mode already
+    excludes) all stop here instead of touching localhost:11434."""
+    if cloud_only_mode():
+        raise _NoBrain(
+            "Lokálny model je vypnutý (režim len cloud): Ollama sa nepoužíva."
+        )
+
+
+# -- the visible record of brain attempts (PC 1.4.2) ---------------------------
+# Every reply remembers what the chain did: each slot tried, in order, with
+# its outcome — answered / error with a readable reason (HTTP status, a
+# timeout with its length) / empty answer / skipped with the reason (no
+# key) — and which brain finally answered. The HUD's System panel reads it
+# through machine_stats()["brain_attempts"]. Only the last few replies are
+# kept; a switched-off slot is never tried and never recorded.
+
+_ATTEMPTS: list[dict[str, Any]] = []
+_ATTEMPTS_KEPT = 3
+
+
+class _SkippedBrain(Exception):
+    """A brain that must not be called at all (no key, no service address).
+
+    Raised inside the attempt functions, so the chain records the slot as
+    skipped with this reason instead of calling it silently — or instead
+    of calling it and reporting a fake error."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
+def _slot_skip_reason(provider: str, model: str) -> str | None:
+    """Why this cloud slot cannot be called, or None when it can. The
+    OmniRoute slot ("") needs no key of its own, and a local slot is the
+    chain's own business; a named provider without its key is unusable."""
+    if not provider or provider == LOCAL_PROVIDER or provider not in PROVIDERS:
+        return None
+    try:
+        url, headers, _model = _slot_endpoint(provider, model)
+    except Exception:  # noqa: BLE001 - an unresolvable endpoint is tried, not skipped
+        return None
+    if provider == "custom" and (not url or url.startswith("/")):
+        return "chýba adresa služby"
+    if headers.get("Authorization", "").strip() in ("", "Bearer"):
+        return "chýba kľúč"
+    return None
+
+
+def _attempt_entry(
+    slot: dict[str, Any], result: str, detail: str = ""
+) -> dict[str, Any]:
+    return {
+        "brain": brain_label(slot),
+        "provider": slot["provider"],
+        "model": slot["model"],
+        "result": result,  # answered | error | empty | skipped
+        "detail": detail,
+    }
+
+
+def _attempt_detail(exc: Exception, elapsed: float) -> tuple[str, str]:
+    """An attempt's outcome as (result, readable reason): an HTTP status, a
+    timeout with its length, an empty answer, a skip reason — never a raw
+    exception dump for the panel."""
+    if isinstance(exc, _SkippedBrain):
+        return "skipped", exc.reason
+    if isinstance(exc, _EmptyAnswer):
+        return "empty", ""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return "error", f"HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.TimeoutException):
+        return "error", f"timeout {elapsed:.0f} s"
+    text = str(exc)
+    if found := re.search(r"error (\d{3})\b", text):
+        return "error", f"HTTP {found.group(1)}"
+    if "took too long" in text or "timeout" in text.lower():
+        return "error", f"timeout {elapsed:.0f} s"
+    return "error", (text[:80] or type(exc).__name__)
+
+
+def _record_attempts(attempts: list[dict[str, Any]], answered_by: str) -> None:
+    _ATTEMPTS.append(
+        {"at": time.time(), "answered_by": answered_by, "attempts": attempts}
+    )
+    del _ATTEMPTS[:-_ATTEMPTS_KEPT]
+
+
+def brain_attempts() -> dict[str, Any]:
+    """The last reply's attempt record, for the HUD's System panel."""
+    if _ATTEMPTS:
+        return _ATTEMPTS[-1]
+    return {"at": 0, "answered_by": "", "attempts": []}
+
+
+def _record_local_fallback(cloud_slot: dict[str, Any], cloud_detail: str) -> None:
+    """Record a single-route cloud failure answered by the chain's local
+    slot (PC 1.4.2): the System panel's "Brain attempts" line must show
+    WHY the local model answered — the cloud slot and its failure first,
+    the local brain as the one that answered — never a silent switch."""
+    local_slot = next(
+        (s for s in _enabled_brains() if s["provider"] == LOCAL_PROVIDER),
+        {"provider": LOCAL_PROVIDER, "model": local_model(), "enabled": True},
+    )
+    _record_attempts(
+        [
+            _attempt_entry(cloud_slot, "error", cloud_detail),
+            _attempt_entry(local_slot, "answered"),
+        ],
+        brain_label(local_slot),
+    )
 
 
 class _EmptyAnswer(Exception):
@@ -1346,6 +1615,7 @@ def _slovak_retry_cloud(
 
 
 def _local(messages: list[dict[str, Any]], model: str | None = None) -> dict[str, Any]:
+    _guard_no_local()
     name = model or local_model()
     t = time.time()
     try:
@@ -1396,6 +1666,7 @@ def _local(messages: list[dict[str, Any]], model: str | None = None) -> dict[str
 
 def _local_stream(messages: list[dict[str, Any]], model: str | None = None):
     """Stream tokens from Ollama's native /api/chat so speech starts fast."""
+    _guard_no_local()
     name = model or local_model()
     content, t = "", time.time()
     marked = False
@@ -1451,6 +1722,8 @@ def _cloud_attempt(
     too, unless *empty_ok* (a caller that names its model takes what it
     gets, as it always did)."""
     global _OMNIROUTE_DOWN_UNTIL
+    if skip := _slot_skip_reason(provider, ask):
+        raise _SkippedBrain(skip)
     url, headers, model = _slot_endpoint(provider, ask)
     if _skip_dead_omniroute(url, headers):
         raise httpx.ConnectError(
@@ -1507,29 +1780,60 @@ def _chat(
     the local model behind it), for the callers that name a model."""
     if ask != CLOUD_MODEL:
         provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+        slot = {"provider": provider, "model": ask, "enabled": True}
+        t = time.time()
         try:
-            return _cloud_attempt(messages, tools, provider, ask, empty_ok=True)
-        except Exception:
-            return _local(messages)
+            msg = _cloud_attempt(messages, tools, provider, ask, empty_ok=True)
+        except Exception as exc:  # noqa: BLE001 - the chain decides what's next
+            # The chain is authoritative even here (PC 1.4.2): the local
+            # model may answer only when the chain has a switched-on local
+            # slot — never as a hard-wired fallback behind a named model.
+            # Without one, the cloud failure is the answer's story.
+            if not local_slot_enabled():
+                raise _NoBrain(_why_no_brain(exc, {})) from exc
+            local_slot = next(
+                s
+                for s in _enabled_brains()
+                if s["provider"] == LOCAL_PROVIDER
+            )
+            attempts = [
+                _attempt_entry(slot, *_attempt_detail(exc, time.time() - t))
+            ]
+            msg = _local(messages, local_slot["model"] or None)
+            if not (msg.get("content") or "").strip():
+                raise _NoBrain(_why_no_brain(exc, {})) from exc
+            attempts.append(_attempt_entry(local_slot, "answered"))
+            _record_attempts(attempts, brain_label(local_slot))
+            return msg
+        _record_attempts([_attempt_entry(slot, "answered")], brain_label(slot))
+        return msg
     slots = _enabled_brains()
     if not slots:
         raise _NoBrain(_brains_off_text(_target_language(messages=messages)))
     failures: list[Exception] = []
+    attempts: list[dict[str, Any]] = []
     for slot in slots:
+        t = time.time()
         try:
             if slot["provider"] == LOCAL_PROVIDER:
-                t = time.time()
                 msg = _local(messages, slot["model"] or None)
                 if not (msg.get("content") or "").strip():
                     raise _EmptyAnswer(slot["model"])
                 _note_brain(slot, slot["model"] or local_model(),
                             int((time.time() - t) * 1000))
                 _say_route("local", f"brain chain: {brain_label(slot)}")
+                attempts.append(_attempt_entry(slot, "answered"))
+                _record_attempts(attempts, brain_label(slot))
                 return msg
             msg = _cloud_attempt(messages, tools, slot["provider"], slot["model"] or ask)
             _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
+            attempts.append(_attempt_entry(slot, "answered"))
+            _record_attempts(attempts, brain_label(slot))
             return msg
         except httpx.HTTPStatusError as exc:  # noqa: BLE001
+            attempts.append(
+                _attempt_entry(slot, *_attempt_detail(exc, time.time() - t))
+            )
             # A provider that answered and refused: its verdict is the
             # chain's story if every brain fails (see _no_brain_text).
             try:
@@ -1543,10 +1847,14 @@ def _chat(
                 "Brain %s failed (%s); trying the next one", brain_label(slot), exc
             )
         except Exception as exc:  # noqa: BLE001 - a failed brain is the chain's input
+            attempts.append(
+                _attempt_entry(slot, *_attempt_detail(exc, time.time() - t))
+            )
             failures.append(exc)
             logger.warning(
                 "Brain %s failed (%s); trying the next one", brain_label(slot), exc
             )
+    _record_attempts(attempts, "")
     raise _NoBrain(_no_brain_text(failures, _target_language(messages=messages)))
 
 
@@ -1673,13 +1981,39 @@ def _stream_route(  # -> Generator[str, None, dict]
     url, headers, model_id = (
         _endpoint(model) if provider is None else _slot_endpoint(provider, model)
     )
+    if chain and provider:
+        # A slot that cannot be called at all (no key) is the chain's to
+        # record as skipped — never a silent call with an empty key.
+        if skip := _slot_skip_reason(provider, model):
+            raise _SkippedBrain(skip)
     if _skip_dead_omniroute(url, headers):
         if chain:
             raise httpx.ConnectError(
                 "the cloud route refused a moment ago; not asking it again yet"
             )
+        # The chain decides (PC 1.4.2): no switched-on local slot, no
+        # local answer — even on this pre-chain single-route path.
+        if not local_slot_enabled():
+            raise _NoBrain(
+                "The cloud route refused a moment ago, and no local brain "
+                "is switched on in the brain chain."
+            )
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
-        return (yield from _local_stream(messages))
+        local_slot = next(
+            s for s in _enabled_brains() if s["provider"] == LOCAL_PROVIDER
+        )
+        result = yield from _local_stream(messages, local_slot["model"] or None)
+        _record_local_fallback(
+            {
+                "provider": provider
+                if provider is not None
+                else os.environ.get("ULTRON_PROVIDER", "").strip().lower(),
+                "model": model,
+                "enabled": True,
+            },
+            "cloud route refused a moment ago",
+        )
+        return result
     body = {
         "model": model_id,
         "messages": _signed(url, messages),
@@ -1795,10 +2129,22 @@ def _stream_route(  # -> Generator[str, None, dict]
                 )
             )
         local_exc = None
-        if not chain and not local_down:
-            _say_route("local", f"cloud failed ({exc}); {local_model()} without tools")
+        # The chain is authoritative (PC 1.4.2): this pre-chain fallback
+        # may hand over to the local model only when the chain itself has
+        # a switched-on local slot. With none, the cloud failure stands
+        # and is reported below — the local model never answers on its own.
+        if not chain and not local_down and local_slot_enabled():
+            local_slot = next(
+                s for s in _enabled_brains() if s["provider"] == LOCAL_PROVIDER
+            )
+            _say_route(
+                "local",
+                f"cloud failed ({exc}); {local_slot['model'] or local_model()} without tools",
+            )
             try:
-                return (yield from _local_stream(messages))
+                result = yield from _local_stream(
+                    messages, local_slot["model"] or None
+                )
             except _NoLocalModel:
                 _say_route(
                     "none", f"cloud failed ({exc}) and {local_model()} isn't pulled"
@@ -1815,6 +2161,18 @@ def _stream_route(  # -> Generator[str, None, dict]
                     "none",
                     f"cloud failed ({exc}) and local {local_model()} didn't answer",
                 )
+            else:
+                _record_local_fallback(
+                    {
+                        "provider": provider
+                        if provider is not None
+                        else os.environ.get("ULTRON_PROVIDER", "").strip().lower(),
+                        "model": model,
+                        "enabled": True,
+                    },
+                    _attempt_detail(exc, time.time() - t)[1],
+                )
+                return result
         # Nothing answered. OmniRoute (with a key or not) retries by itself.
         busy = isinstance(exc, (httpx.ReadError, httpx.RemoteProtocolError)) or (
             isinstance(exc, httpx.HTTPStatusError)
@@ -1897,10 +2255,12 @@ def _chain_stream(
     if not slots:
         raise _NoBrain(_brains_off_text(_target_language(messages=messages)))
     failures: list[Exception] = []
+    attempts: list[dict[str, Any]] = []
     busy_retry: tuple[dict[str, Any], str, bool] | None = None
     last = len(slots) - 1
     for i, slot in enumerate(slots):
         produced = {"real": False}
+        t = time.time()
         try:
             if slot["provider"] == LOCAL_PROVIDER:
                 gen = _pump(
@@ -1911,7 +2271,7 @@ def _chain_stream(
                     _stream_route(
                         messages,
                         own_browser,
-                        slot["model"] or brain_model(),
+                        slot["model"] or CLOUD_MODEL,
                         effort,
                         waits,
                         False,
@@ -1924,7 +2284,11 @@ def _chain_stream(
                 )
             msg = yield from gen
         except Exception as exc:  # noqa: BLE001 - a failed brain is the chain's input
+            attempts.append(
+                _attempt_entry(slot, *_attempt_detail(exc, time.time() - t))
+            )
             if produced["real"]:
+                _record_attempts(attempts, "")
                 raise
             failures.append(exc)
             if busy_retry is None and getattr(exc, "busy_model", ""):
@@ -1941,7 +2305,10 @@ def _chain_stream(
                 _say_route("local", f"brain chain: {brain_label(slot)}")
             else:
                 _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
+            attempts.append(_attempt_entry(slot, "answered"))
+            _record_attempts(attempts, brain_label(slot))
             return msg
+        attempts.append(_attempt_entry(slot, "empty"))
         failures.append(_EmptyAnswer(slot["model"]))
     if busy_retry is not None and waits:
         # Every brain had its turn and none answered; a busy cloud brain is
@@ -1968,14 +2335,20 @@ def _chain_stream(
                 produced,
             )
         except Exception as exc:  # noqa: BLE001
+            attempts.append(_attempt_entry(slot, *_attempt_detail(exc, 0.0)))
             if produced["real"]:
+                _record_attempts(attempts, "")
                 raise
             failures.append(exc)
         else:
             if msg and (msg.get("tool_calls") or (msg.get("content") or "").strip()):
                 _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
+                attempts.append(_attempt_entry(slot, "answered"))
+                _record_attempts(attempts, brain_label(slot))
                 return msg
+            attempts.append(_attempt_entry(slot, "empty"))
             failures.append(_EmptyAnswer(busy_model))
+    _record_attempts(attempts, "")
     raise _NoBrain(_no_brain_text(failures, _target_language(messages=messages)))
 
 
@@ -3281,7 +3654,14 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         and desktop_control_enabled()
         and pilot_mode.is_a_request(last) is not False
     ):
-        yield from pilot_mode.run(conv, last)
+        if pilot_mode.muted():
+            # A muted run still writes its text (chat, status line); the
+            # voice frames only keep the speakers quiet for this run.
+            yield {"type": "voice", "speak": False}
+            yield from pilot_mode.run(conv, last)
+            yield {"type": "voice", "speak": True}
+        else:
+            yield from pilot_mode.run(conv, last)
         return
 
     from ultron.server import assistant_tools
@@ -3896,6 +4276,9 @@ def _ultron_version() -> str:
 
 class _SpeakRequest(BaseModel):
     text: str = Field(max_length=1500)
+    # The language of this reply (locale like "sk-SK"), when the caller knows
+    # it: the voice follows it (ultron_voice.voice_for). Absent = detect/default.
+    lang: str | None = Field(default=None, max_length=20)
 
 
 @ultron_router.post("/v1/ultron/speak")
@@ -3905,7 +4288,7 @@ def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
     from ultron import ultron_voice
 
     try:
-        audio, sr = ultron_voice.synth(req.text)
+        audio, sr = ultron_voice.synth(req.text, lang=req.lang)
     except Exception as exc:
         logger.warning("Ultron voice failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="voice unavailable") from exc
@@ -4039,6 +4422,7 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
         "ram_total": round(mem.total / 2**30, 1),
         "model": _BRAIN["model"],
         "brain": _BRAIN.get("brain", ""),
+        "brain_attempts": brain_attempts(),
         "reply_ms": _BRAIN["ms"],
         "uptime_s": int(time.time() - _STARTED),
     }
@@ -4090,11 +4474,30 @@ def route_state() -> dict[str, Any]:
     without it: nothing about a gateway the brain doesn't use changes anything.
     """
     direct = _uses_direct_cloud_router_for_brain()
-    return {
+    state: dict[str, Any] = {
         "direct": direct,
         "routed": None if direct else _omniroute_models(),
-        "local": ollama_models(LOCAL_URL),
+        # Cloud-only mode never probes Ollama: no local slot is switched on,
+        # so there is nothing local to find (and no 11434 call to make).
+        "local": [] if cloud_only_mode() else ollama_models(LOCAL_URL),
     }
+    stored = parse_chain(os.environ.get(CHAIN_ENV, ""))
+    if stored is not None:
+        # A stored chain is in force (PC 1.4.2): the probes follow IT, not
+        # the legacy keys under it. brain_mode reads these two fields and
+        # derives the mode from the chain; Ollama is not even probed when
+        # no local slot is switched on.
+        enabled = [s for s in stored if s["enabled"]]
+        state["chain_cloud"] = [
+            s["provider"] for s in enabled if s["provider"] != LOCAL_PROVIDER
+        ]
+        local_slots = [s for s in enabled if s["provider"] == LOCAL_PROVIDER]
+        state["chain_local_model"] = (
+            local_slots[0]["model"] if local_slots else None
+        )
+        if not local_slots:
+            state["local"] = []
+    return state
 
 
 def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -4112,8 +4515,46 @@ def brain_mode(state: dict[str, Any] | None = None) -> dict[str, Any]:
 
     The local model is only named when it is installed: naming one that isn't there
     promises an answer that cannot come.
+
+    When a brain chain is stored, the mode is derived from the chain and
+    the last result, never from the legacy keys alone: hybrid requires a
+    switched-on local slot in the chain, and the provider named is the
+    chain's first cloud slot.
     """
     state = route_state() if state is None else state
+    if "chain_cloud" in state:
+        # The stored chain decides (PC 1.4.2): "hybrid" exists only when
+        # the chain itself holds both a cloud brain and a switched-on
+        # local one — a legacy local fallback merely being installed no
+        # longer makes the mode hybrid, and the local model named is the
+        # chain slot's own, not the legacy key's.
+        cloud_providers: list[str] = state["chain_cloud"]
+        chain_local = state["chain_local_model"]
+        local_list = state["local"]
+        has_local = bool(
+            chain_local
+            and local_list is not None
+            and has_model(local_list, chain_local)
+        )
+        cloud_answers = bool(
+            state["direct"]
+            or state["routed"] is not None
+            or any(_provider_has_key(p) for p in cloud_providers if p)
+        )
+        if cloud_providers and cloud_answers:
+            first = cloud_providers[0]
+            return {
+                "mode": "hybrid" if has_local else "cloud",
+                "provider": "OmniRoute" if not first else _slot_provider_name(first),
+                "local_model": chain_local if has_local else None,
+            }
+        if has_local:
+            return {
+                "mode": "local",
+                "provider": "Ollama",
+                "local_model": chain_local,
+            }
+        return {"mode": "none", "provider": None, "local_model": None}
     local = state["local"]
     has_local = local is not None and has_model(local, local_model())
     if state["direct"]:
@@ -4142,6 +4583,22 @@ def _provider_name() -> str:
     return name.capitalize() if name in PROVIDERS else "custom provider"
 
 
+def _provider_has_key(name: str) -> bool:
+    """Whether provider *name* has its key (environment or keys file):
+    the key is what the route sends, so it is what makes the route real."""
+    if name not in PROVIDERS:
+        return False
+    key_name = PROVIDERS[name][1]
+    from ultron.server.cloud_router import _load_keys
+
+    return bool(os.environ.get(key_name) or _load_keys().get(key_name))
+
+
+def _slot_provider_name(provider: str) -> str:
+    """A chain slot's provider, spelled the way the user sees it."""
+    return _PROVIDER_TITLES.get(provider) or provider.capitalize()
+
+
 def _uses_direct_cloud_router_for_brain() -> bool:
     """Whether the provider ULTRON_PROVIDER names can answer without OmniRoute.
 
@@ -4151,13 +4608,7 @@ def _uses_direct_cloud_router_for_brain() -> bool:
     answers come from the PC. The provider's own key is what the route needs, because
     that is the key _endpoint sends.
     """
-    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
-    if name not in PROVIDERS:
-        return False
-    key_name = PROVIDERS[name][1]
-    from ultron.server.cloud_router import _load_keys
-
-    return bool(os.environ.get(key_name) or _load_keys().get(key_name))
+    return _provider_has_key(os.environ.get("ULTRON_PROVIDER", "").strip().lower())
 
 
 @ultron_router.get("/v1/ultron/brain")
@@ -4170,7 +4621,12 @@ def ultron_brain_mode(request: Request) -> dict[str, Any]:
 # What a dependency's status reads as in the HUD's one-line status bar. Written here
 # rather than in the page, because "empty" and "down" are only different if the words
 # that go with them are different too: one is a pull, the other is a start.
-_OLLAMA_TEXT = {"ok": "ok", "empty": "no models", "down": "not running"}
+_OLLAMA_TEXT = {
+    "ok": "ok",
+    "empty": "no models",
+    "down": "not running",
+    "off": "switched off (cloud only)",
+}
 _OMNIROUTE_TEXT = {
     "ok": "ok",
     "idle": "no models",
@@ -4195,7 +4651,10 @@ def dependency_health(request: Request) -> dict[str, Any]:
         omniroute = {"status": "down", "models": 0}
     else:
         omniroute = {"status": "ok", "models": len(state["routed"])}
-    if state["local"] is None:
+    if cloud_only_mode():
+        # Not a fault: the user switched the local model off on purpose.
+        ollama = {"status": "off", "models": 0}
+    elif state["local"] is None:
         ollama = {"status": "down", "models": 0}
     elif not state["local"]:
         ollama = {"status": "empty", "models": 0}

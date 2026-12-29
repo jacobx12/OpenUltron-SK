@@ -466,9 +466,11 @@ def test_a_leading_open_runs_without_the_model(monkeypatch):
 
 
 def test_no_command_is_never_reported_as_done(monkeypatch):
+    # Upstream's run asks once more with a retry hint when a reply holds no
+    # command; a second empty reply ends it with the failure, never "Done."
     calls, run_tool = _setup(
         monkeypatch,
-        [""],
+        ["", ""],
         {"open_app": "I couldn't find an app called Zork in the Start Menu."},
     )
     said = list(p.run("t", "open Zork and play", run_tool))

@@ -374,6 +374,10 @@ def _scheduler() -> None:
 
 def _warm_vision() -> None:
     """Load the local model now so the first screen read (and cloud fallback) is fast."""
+    from ultron.server import ultron_brain
+
+    if not ultron_brain.local_slot_enabled():
+        return  # local brain off (e.g. cloud-only): nothing local to warm up
     try:
         httpx.post(
             f"{LOCAL_URL}/api/generate",
@@ -499,6 +503,20 @@ def read_screen(question: str, monitor: int = 0) -> str:
     img.thumbnail((896, 896))
     buf = io.BytesIO()
     img.convert("RGB").save(buf, "JPEG", quality=70)
+    from ultron.server import ultron_brain
+
+    if not ultron_brain.local_slot_enabled():
+        # No local model to read the screen with (cloud-only, PC 1.4.2):
+        # the cloud vision model reads it instead, and when none answers
+        # the user hears that plainly — never a silent Ollama call.
+        from ultron.server import vision_mode
+
+        seen = vision_mode.look(
+            base64.b64encode(buf.getvalue()).decode(),
+            question or "Describe what is on this screen.",
+            local=False,
+        )
+        return seen or vision_mode.NO_LOCAL_VISION_TEXT
     r = httpx.post(
         f"{LOCAL_URL}/api/chat",
         timeout=180,

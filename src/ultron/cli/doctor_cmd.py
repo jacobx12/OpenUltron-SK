@@ -774,11 +774,18 @@ def _try_cloud(prompt: str = "Say OK in one word.") -> tuple[bool, str]:
 
 
 def _save_local_chat_model(model: str) -> None:
-    """Persist OMNIROUTE_LOCAL_FALLBACK in cloud-keys.env (keeping every other key)."""
+    """Persist OMNIROUTE_LOCAL_FALLBACK in cloud-keys.env (keeping every other key).
+
+    A stored brain chain follows in the same write (PC 1.4.2): its local
+    slot takes the new model too, so the chain — the source of truth —
+    never disagrees with the legacy key this writes."""
     from ultron import first_run
+    from ultron.server.ultron_brain import chain_with_local_model
 
     keys = first_run.read_keys()
     keys["OMNIROUTE_LOCAL_FALLBACK"] = model
+    if (chain := chain_with_local_model(keys, model)) is not None:
+        keys["ULTRON_BRAINS"] = chain
     first_run.write_keys(keys)
 
 
@@ -966,6 +973,13 @@ def _apply_fixes(checks: List[CheckResult]) -> List[CheckResult]:
     if models and chat and not first_run.has_model(models, chat):
         new_model = models[0]
         keys["OMNIROUTE_LOCAL_FALLBACK"] = new_model
+        # The stored chain's local slot follows (PC 1.4.2): the chain is
+        # the source of truth, the legacy key never leads it.
+        from ultron.server.ultron_brain import chain_with_local_model
+
+        if (chain := chain_with_local_model(keys, new_model)) is not None:
+            keys["ULTRON_BRAINS"] = chain
+            os.environ["ULTRON_BRAINS"] = chain
         first_run.write_keys(keys)
         os.environ["OMNIROUTE_LOCAL_FALLBACK"] = new_model
         applied.append(

@@ -162,6 +162,11 @@ def check_ai(keys: dict[str, str]) -> list[Check]:
 def check_local(keys: dict[str, str]) -> list[Check]:
     """The Ollama Ultron will use (the keys file's OLLAMA_HOST wins, as in the app)
     and its two models: the one that answers, and the one that reads the screen."""
+    if first_run.cloud_only(keys):
+        # Cloud-only (1.4.2): the local model is switched off on purpose, so
+        # a missing Ollama is the setup working as chosen — a neutral line,
+        # not a [!] warning, and Ollama isn't even probed.
+        return [Check(True, "Lokálny model vypnutý (len cloud): Ollama sa nekontroluje")]
     setup = f"run: {first_run.SETUP_HINT}"
     found = []
     saved = keys.get("OLLAMA_HOST", "")
@@ -268,15 +273,18 @@ def model_summary(keys: dict[str, str]) -> list[str]:
         if vision_provider and vision_cloud
         else val("ULTRON_VISION_MODEL")
     )
+    pilot_confirm = keys.get("ULTRON_PILOT_CONFIRM", "").strip() == "1"
+    pilot_muted = keys.get("ULTRON_PILOT_MUTED", "").strip() == "1"
     stt_model = keys.get("ULTRON_DESKTOP_STT", "").strip()
     stt_lang = keys.get("ULTRON_STT_LANGUAGE", "").strip()
     stt = (f"Whisper {stt_model}" + (f" ({stt_lang})" if stt_lang else "")) if stt_model else NOT_SET
     return [
         f"  Mozog: {brain}",
-        f"  Lokálna záloha (Ollama): {val('OMNIROUTE_LOCAL_FALLBACK')}",
+        f"  Lokálna záloha (Ollama): {'vypnutá (len cloud)' if first_run.cloud_only(keys) else val('OMNIROUTE_LOCAL_FALLBACK')}",
         f"  Vision model (Pilot a čítanie obrazovky): {vision}",
         f"  Rozpoznávanie reči: {stt}",
         f"  Hlas: {val('ULTRON_VOICE')}",
+        f"  Pilot: potvrdzovania {'zapnuté' if pilot_confirm else 'vypnuté'}, hlásenia {'stíšené' if pilot_muted else 'nahlas'}",
     ]
 
 

@@ -100,6 +100,16 @@ def build_values(
     if models is not None:
         v["OMNIROUTE_LOCAL_FALLBACK"] = fallback
         v["ULTRON_VISION_MODEL"] = vision
+    # A stored brain chain stays the setup (PC 1.4.2): fold the 3 answers
+    # into it and re-derive the legacy keys from the chain, instead of
+    # leaving legacy keys that a later migration would rebuild the chain
+    # from — undoing what the user saved in Settings.
+    first_run.fold_chain_pick(
+        v,
+        provider,
+        v.get("ULTRON_BRAIN_MODEL", "") if provider else None,
+        v.get("OMNIROUTE_LOCAL_FALLBACK", "") if models is not None else None,
+    )
     return v
 
 
@@ -192,12 +202,19 @@ def run_simple_setup(
     say("3. otázka: Slovenčina?")
     slovak = _ano(ask, "Má Ultron počúvať a odpovedať po slovensky?", True)
 
-    models = first_run.ollama_list(existing.get("OLLAMA_HOST") or None)
+    if first_run.cloud_only(existing):
+        # Cloud-only (1.4.2): the local model is switched off on purpose —
+        # Ollama is not probed and the local picks stay as they are.
+        models = None
+        say("")
+        say("Lokálny model je vypnutý (len cloud) — Ollamu nekontrolujem, zálohu nechávam, ako je.")
+    else:
+        models = first_run.ollama_list(existing.get("OLLAMA_HOST") or None)
     if models:
         fallback, vision = pick_local_models(models)
         say("")
         say(f"Ollama nájdená: záloha aj čítanie obrazovky = {fallback if fallback == vision else f'{fallback} / {vision}'}.")
-    elif models is None:
+    elif models is None and not first_run.cloud_only(existing):
         say("")
         say("Ollama teraz neodpovedá — zálohu nechávam, ako je.")
     values = build_values(provider, key, slovak, existing, models)

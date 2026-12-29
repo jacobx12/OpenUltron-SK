@@ -26,6 +26,7 @@ from ultron.server.ultron_brain import (
     LOCAL_PROVIDER,
     MAX_BRAINS,
     PROVIDERS,
+    cloud_only_mode,
     migrate_chain,
     parse_chain,
 )
@@ -122,7 +123,9 @@ def connection_state(values: dict[str, str] | None = None) -> dict:
     v = first_run.read_keys() if values is None else values
     providers = connection_providers(v)
     host = v.get("OLLAMA_HOST", "")
-    models = first_run.ollama_list(host or None)
+    # Cloud-only (1.4.2): the local model is off on purpose — don't even
+    # probe Ollama for the Settings page; an empty list says "none here".
+    models = [] if cloud_only_mode(v) else first_run.ollama_list(host or None)
     gmail_password = v.get("GMAIL_APP_PASSWORD", "")
     atlas_key = v.get(ATLAS_KEY_NAME, "")
     return {
@@ -146,6 +149,10 @@ def connection_state(values: dict[str, str] | None = None) -> dict:
             }
         ],
         "slovak": all(v.get(k) == val for k, val in SLOVAK_VALUES.items()),
+        "pilot": {
+            "confirm": v.get("ULTRON_PILOT_CONFIRM") == "1",
+            "muted": v.get("ULTRON_PILOT_MUTED") == "1",
+        },
         "gmail_address": v.get("GMAIL_ADDRESS", ""),
         "gmail_password_set": bool(gmail_password),
         "gmail_password_masked": (
@@ -187,6 +194,8 @@ class ConnectionSave(BaseModel):
     vision_provider: str | None = None  # "" clears the vision pick
     vision_model: str | None = None
     slovak: bool | None = None
+    pilot_confirm: bool | None = None
+    pilot_muted: bool | None = None
     gmail_address: str | None = None
     gmail_app_password: str | None = None  # None keeps, "" clears
     ollama_fallback: str | None = None
@@ -225,15 +234,70 @@ def _apply_brains(values: dict[str, str], slots: list[BrainSlotIn]) -> None:
         values["OMNIROUTE_LOCAL_FALLBACK"] = local["model"]
 
 
+def _fold_legacy_pick(
+    stored: list[dict], save: ConnectionSave
+) -> list[BrainSlotIn]:
+    """A legacy-shaped brain pick (provider / brain_model / ollama_fallback
+    with no chain in the save — the model palette's "set as default")
+    folded INTO the stored chain: the pick becomes slot 1 (switched on,
+    the previous brains keep their places behind it, no duplicate), and a
+    fallback pick renames the chain's local slot. Nothing here invents a
+    model: a field the save doesn't carry keeps the chain's own value."""
+    slots = [
+        BrainSlotIn(provider=s["provider"], model=s["model"], enabled=s["enabled"])
+        for s in stored
+    ]
+    if save.provider is not None or save.brain_model is not None:
+        if save.provider is not None:
+            provider = save.provider.strip().lower()
+            if provider and provider not in PROVIDERS:
+                raise ValueError(f"Unknown provider '{save.provider}'")
+        else:
+            provider = next(
+                (s.provider for s in slots if s.provider != LOCAL_PROVIDER), ""
+            )
+        if save.brain_model is not None:
+            model = save.brain_model.strip()
+        else:
+            model = next((s.model for s in slots if s.provider == provider), "")
+        rest = [
+            s for s in slots if not (s.provider == provider and s.model == model)
+        ]
+        slots = [
+            BrainSlotIn(provider=provider, model=model, enabled=True),
+            *rest,
+        ][:MAX_BRAINS]
+    if save.ollama_fallback is not None:
+        fallback = save.ollama_fallback.strip()
+        done = False
+        folded = []
+        for s in slots:
+            if s.provider == LOCAL_PROVIDER and not done:
+                s = BrainSlotIn(provider=s.provider, model=fallback, enabled=s.enabled)
+                done = True
+            folded.append(s)
+        slots = folded
+    return slots
+
+
 def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
-    """The values to write, given what is saved now and what the page sent."""
+    """The values to write, given what is saved now and what the page sent.
+
+    One source of truth (PC 1.4.2): a stored ULTRON_BRAINS chain is the
+    setup. Legacy brain fields in a save (provider / brain_model /
+    ollama_fallback) never write the legacy keys directly when a chain
+    exists — they are folded into the chain (see _fold_legacy_pick) and
+    _apply_brains re-derives the legacy keys FROM the chain. Legacy sync
+    only ever runs chain → legacy, so no save, wizard or palette pick can
+    rebuild a user's chain out of stale legacy keys afterwards. Only a
+    setup with no stored chain yet writes the legacy keys as-is (they are
+    its setup, and migrate to a chain on read)."""
     v = dict(values)
     provider = v.get("ULTRON_PROVIDER", "")
     if save.provider is not None:
         provider = save.provider.strip().lower()
         if provider and provider not in PROVIDERS:
             raise ValueError(f"Unknown provider '{save.provider}'")
-        v["ULTRON_PROVIDER"] = provider
     if save.api_base is not None:
         v["ULTRON_API_BASE"] = save.api_base.strip()
     if save.api_key_provider is not None:
@@ -246,10 +310,22 @@ def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
         v[PROVIDERS[provider][1]] = save.api_key.strip()
     if save.atlascloud_api_key is not None:
         v[ATLAS_KEY_NAME] = save.atlascloud_api_key.strip()
-    if save.brain_model is not None:
-        v["ULTRON_BRAIN_MODEL"] = save.brain_model.strip()
+    stored = parse_chain(values.get("ULTRON_BRAINS", ""))
     if save.brains is not None:
         _apply_brains(v, save.brains)
+    elif stored is not None and (
+        save.provider is not None
+        or save.brain_model is not None
+        or save.ollama_fallback is not None
+    ):
+        _apply_brains(v, _fold_legacy_pick(stored, save))
+    else:
+        if save.provider is not None:
+            v["ULTRON_PROVIDER"] = provider
+        if save.brain_model is not None:
+            v["ULTRON_BRAIN_MODEL"] = save.brain_model.strip()
+        if save.ollama_fallback is not None:
+            v["OMNIROUTE_LOCAL_FALLBACK"] = save.ollama_fallback.strip()
     if save.vision_provider is not None:
         vision_provider = save.vision_provider.strip().lower()
         if vision_provider and vision_provider not in PROVIDERS:
@@ -260,12 +336,14 @@ def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
     if save.slovak is not None:
         for k, val in SLOVAK_VALUES.items():
             v[k] = val if save.slovak else ""
+    if save.pilot_confirm is not None:
+        v["ULTRON_PILOT_CONFIRM"] = "1" if save.pilot_confirm else ""
+    if save.pilot_muted is not None:
+        v["ULTRON_PILOT_MUTED"] = "1" if save.pilot_muted else ""
     if save.gmail_address is not None:
         v["GMAIL_ADDRESS"] = save.gmail_address.strip()
     if save.gmail_app_password is not None:
         v["GMAIL_APP_PASSWORD"] = save.gmail_app_password.strip()
-    if save.ollama_fallback is not None:
-        v["OMNIROUTE_LOCAL_FALLBACK"] = save.ollama_fallback.strip()
     if save.ollama_vision_model is not None:
         v["ULTRON_VISION_MODEL"] = save.ollama_vision_model.strip()
     return v

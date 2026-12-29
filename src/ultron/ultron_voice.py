@@ -30,6 +30,65 @@ SLOVAK_VOICE = os.environ.get("ULTRON_SLOVAK_VOICE", languages.get("sk")["tts_vo
 # ponytail: a word list, not a language model; grow it from what Ultron actually says.
 _HINGLISH = set(languages.get("hi")["latin_words"])
 _SLOVAK_WORDS = set(languages.get("sk")["latin_words"])
+
+# The voice follows the language of the reply (1.4.2): a Slovak answer is read by
+# a Slovak voice, an English one by an English voice of the chosen variant, and
+# so on. One entry per language the HUD can speak; a full locale ("en-GB")
+# beats the plain language ("en"). Tune any of them with ULTRON_VOICE_<LANG>,
+# e.g. ULTRON_VOICE_ES or ULTRON_VOICE_EN_GB.
+_VOICE_BY_LANG = {
+    "sk": SLOVAK_VOICE,
+    "hi": HINDI_VOICE,
+    "en": VOICE,
+    "en-GB": "en-GB-RyanNeural",
+    "en-IN": "en-IN-PrabhatNeural",
+    "pt": "pt-BR-AntonioNeural",
+    "es": "es-ES-AlvaroNeural",
+    "it": "it-IT-DiegoNeural",
+}
+
+
+def _voice_for_lang(key: str) -> str | None:
+    env = os.environ.get("ULTRON_VOICE_" + key.replace("-", "_").upper())
+    return env or _VOICE_BY_LANG.get(key)
+
+
+def _locale_of(voice: str | None) -> str:
+    """The locale a neural voice name starts with: 'sk-SK-LukasNeural' -> 'sk-SK'."""
+    m = re.match(r"([a-z]{2,3}-[A-Z]{2})-", voice or "")
+    return m.group(1) if m else ""
+
+
+def voice_for(text: str, voice: str | None = None, lang: str | None = None) -> str:
+    """Pick the neural voice for one reply.
+
+    *lang* (a locale like 'sk-SK' or a plain 'sk') is the language of the reply
+    when the caller knows it; without it the text itself decides for Hindi and
+    Slovak (the two languages an English voice mangles beyond recognition) and
+    English is the default. A hand-picked *voice* wins only for its own
+    language: switch the conversation to another language and the voice
+    follows the language instead of dragging the old voice along. When no
+    voice is known for the reply's language, the default VOICE is the
+    fallback.
+    """
+    locale = (lang or "").strip().replace("_", "-")
+    if not locale:
+        if is_hindi(text):
+            locale = "hi-IN"
+        elif is_slovak(text):
+            locale = "sk-SK"
+    if locale:
+        base = locale.split("-")[0].lower()
+        picked = _locale_of(voice)
+        if voice and picked and picked.split("-")[0].lower() == base:
+            return voice  # hand-picked, and it speaks this reply's language
+        return (
+            _voice_for_lang(locale)
+            or _voice_for_lang(base)
+            or voice
+            or VOICE
+        )
+    return voice or VOICE
 # Slovak diacritics folded to plain letters, so "prosím" matches "prosim".
 _FOLD = str.maketrans("áäčďéíĺľňóôŕšťúýž", "aacdeillnoorstuyz")
 
@@ -109,9 +168,13 @@ def warm() -> None:
     threading.Thread(target=load, name="ultron-voice-warm", daemon=True).start()
 
 
-def synth(text: str, voice: str | None = None) -> tuple[np.ndarray, int]:
+def synth(
+    text: str, voice: str | None = None, lang: str | None = None
+) -> tuple[np.ndarray, int]:
     """Text -> (mono float32 audio with the Ultron effect, sample rate). Needs internet
-    (Edge TTS), about a second: short lines it says often ("Done.") are kept."""
+    (Edge TTS), about a second: short lines it says often ("Done.") are kept.
+    The voice follows the reply's language — see voice_for."""
+    voice = voice_for(text, voice, lang)
     if len(text) <= 60:
         return _short(text, voice)
     return _synth(text, voice)
@@ -132,11 +195,7 @@ def _synth(text: str, voice: str | None) -> tuple[np.ndarray, int]:
         buf = b""
         async for chunk in edge_tts.Communicate(
             text,
-            HINDI_VOICE
-            if is_hindi(text)
-            else SLOVAK_VOICE
-            if is_slovak(text)
-            else voice or VOICE,
+            voice or VOICE,
             rate=RATE,
             pitch=PITCH,
         ).stream():
@@ -179,6 +238,15 @@ if __name__ == "__main__":
     assert is_slovak("zapni baterku a nastav hlasitost na 40")
     assert not is_slovak("Open my email and read the latest message to me.")
     assert not is_slovak("The news from Rimavská Sobota is in your inbox today.")
+    # The voice follows the reply's language; a hand-picked voice only for its own.
+    assert voice_for("Aké je dnes počasie?") == SLOVAK_VOICE
+    assert voice_for("What is the weather today?") == VOICE
+    assert voice_for("Hello.", lang="en-GB") == "en-GB-RyanNeural"
+    assert voice_for("Dobrý deň.", lang="sk-SK") == SLOVAK_VOICE
+    assert voice_for("Hola.", lang="es-ES") == "es-ES-AlvaroNeural"
+    assert voice_for("Hello.", voice="sk-SK-LukasNeural", lang="en-US") == VOICE
+    assert voice_for("Dobrý deň.", voice="sk-SK-LukasNeural", lang="sk-SK") == "sk-SK-LukasNeural"
+    assert voice_for("Bonjour.", lang="fr-FR") == VOICE  # unknown language: default fallback
     print("ultron fx ok")
     if len(sys.argv) > 1:  # python -m ultron.ultron_voice out.wav "text"
         a, r = synth(

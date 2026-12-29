@@ -180,6 +180,48 @@ describe('connection settings API', () => {
   });
 });
 
+describe('Pilot switches (PC 1.4.2)', () => {
+  it('loads the pilot state from the settings response', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ ...STATE, pilot: { confirm: true, muted: true } }),
+    );
+    const { getConnectionSettings } = await import('../lib/api');
+    const state = await getConnectionSettings();
+    expect(state.pilot).toEqual({ confirm: true, muted: true });
+    const { pilotFromSettings } = await import('./AiConnectionSettings');
+    expect(pilotFromSettings(state)).toEqual({ confirm: true, muted: true });
+  });
+
+  it('defaults both pilot switches to off when the field is missing', async () => {
+    const { pilotFromSettings } = await import('./AiConnectionSettings');
+    expect(pilotFromSettings(STATE as never)).toEqual({
+      confirm: false,
+      muted: false,
+    });
+    expect(pilotFromSettings({ pilot: undefined })).toEqual({
+      confirm: false,
+      muted: false,
+    });
+  });
+
+  it('saves both pilot fields in the save payload', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(STATE));
+    const { pilotSaveFields } = await import('./AiConnectionSettings');
+    expect(pilotSaveFields(true, false)).toEqual({
+      pilot_confirm: true,
+      pilot_muted: false,
+    });
+    const { saveConnectionSettings } = await import('../lib/api');
+    await saveConnectionSettings({ ...pilotSaveFields(true, true) });
+    const [url, init] = fetchMock.mock.calls[0];
+    expect(String(url)).toContain('/v1/settings/connection');
+    expect(init?.method).toBe('POST');
+    const body = JSON.parse(String(init?.body));
+    expect(body.pilot_confirm).toBe(true);
+    expect(body.pilot_muted).toBe(true);
+  });
+});
+
 describe('connection catalog and live apply (PC 1.2.2)', () => {
   it('reads the provider model catalog from the server', async () => {
     fetchMock.mockResolvedValue(

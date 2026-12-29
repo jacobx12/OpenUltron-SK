@@ -9,6 +9,7 @@ import {
   MAX_BRAINS,
   addBrain,
   canAddBrain,
+  chainPreset,
   moveBrain,
   removeBrain,
   setBrainEnabled,
@@ -16,6 +17,7 @@ import {
   setBrainProvider,
   visionModels,
   type BrainSlot,
+  type ChainPresetName,
 } from '../lib/brains';
 import {
   getConnectionModels,
@@ -118,6 +120,48 @@ function TestResultLine({ result }: { result: ConnectionTestResult }) {
 
 type Catalog = { source: 'live' | 'known' | 'none'; models: ConnectionModel[] };
 
+/** The Pilot switches as the settings state carries them; a missing
+ * `pilot` field (older server) means both off. */
+export function pilotFromSettings(s: {
+  pilot?: { confirm: boolean; muted: boolean };
+}): { confirm: boolean; muted: boolean } {
+  return { confirm: s.pilot?.confirm ?? false, muted: s.pilot?.muted ?? false };
+}
+
+/** The Pilot switches as the save payload names them. */
+export function pilotSaveFields(confirm: boolean, muted: boolean) {
+  return { pilot_confirm: confirm, pilot_muted: muted };
+}
+
+/** The same switch the Slovak row uses. */
+function Switch({
+  on,
+  onToggle,
+  label,
+}: {
+  on: boolean;
+  onToggle: () => void;
+  label: string;
+}) {
+  return (
+    <button
+      onClick={onToggle}
+      className="relative w-11 h-6 rounded-full transition-colors cursor-pointer"
+      style={{ background: on ? 'var(--color-accent)' : 'var(--color-bg-tertiary)' }}
+      aria-pressed={on}
+      aria-label={label}
+    >
+      <span
+        className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white"
+        style={{
+          transform: on ? 'translateX(20px)' : 'translateX(0)',
+          boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+        }}
+      />
+    </button>
+  );
+}
+
 export function AiConnectionSettings() {
   const [state, setState] = useState<ConnectionSettings | null>(null);
   const [loadError, setLoadError] = useState('');
@@ -128,6 +172,8 @@ export function AiConnectionSettings() {
   const [visionProvider, setVisionProvider] = useState('');
   const [visionModelPick, setVisionModelPick] = useState('');
   const [slovak, setSlovak] = useState(false);
+  const [pilotConfirm, setPilotConfirm] = useState(false);
+  const [pilotMuted, setPilotMuted] = useState(false);
   const [gmailAddress, setGmailAddress] = useState('');
   const [gmailPassword, setGmailPassword] = useState('');
   const [showGmailPassword, setShowGmailPassword] = useState(false);
@@ -154,6 +200,9 @@ export function AiConnectionSettings() {
     setVisionProvider(s.vision?.provider ?? '');
     setVisionModelPick(s.vision?.model ?? '');
     setSlovak(s.slovak);
+    const pilot = pilotFromSettings(s);
+    setPilotConfirm(pilot.confirm);
+    setPilotMuted(pilot.muted);
     setGmailAddress(s.gmail_address);
     setGmailPassword('');
     setLocalVisionModel(s.ollama.vision_model);
@@ -303,6 +352,7 @@ export function AiConnectionSettings() {
           ? apiBase.trim()
           : undefined,
         slovak,
+        ...pilotSaveFields(pilotConfirm, pilotMuted),
         gmail_address: gmailAddress.trim(),
         gmail_app_password: gmailPassword.trim() ? gmailPassword.trim() : null,
         ollama_vision_model: localVisionModel,
@@ -345,6 +395,36 @@ export function AiConnectionSettings() {
         {tr(
           'Ultron asks the switched-on brains in order; when one fails, the next one answers. A local Ollama model is a brain like any other — it can be switched off or removed.',
         )}
+      </div>
+
+      <div className="flex items-center gap-2 pb-2 flex-wrap">
+        <span
+          className="text-xs"
+          style={{ color: 'var(--color-text-tertiary)' }}
+        >
+          {tr('Chain presets:')}
+        </span>
+        {(
+          [
+            ['cloudLocal', 'Cloud + local backup'],
+            ['cloudOnly', 'Cloud only'],
+            ['localOnly', 'Local only'],
+          ] as Array<[ChainPresetName, string]>
+        ).map(([name, label]) => (
+          <button
+            key={name}
+            onClick={() => {
+              // A preset only fills the form; Save writes it, like
+              // every other edit on this page.
+              setBrains(chainPreset(name));
+              setSaveMsg('');
+            }}
+            className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
+            style={btnStyle}
+          >
+            {tr(label)}
+          </button>
+        ))}
       </div>
 
       {brains.map((slot, i) => {
@@ -648,6 +728,39 @@ export function AiConnectionSettings() {
             }}
           />
         </button>
+      </Row>
+
+      <div
+        className="text-sm font-medium pt-4 pb-1"
+        style={{ color: 'var(--color-text)' }}
+      >
+        {tr('Pilot')}
+      </div>
+
+      <Row
+        label={tr('Confirm before acting')}
+        description={tr(
+          'Pilot asks first before a step that sends, deletes or buys something',
+        )}
+      >
+        <Switch
+          on={pilotConfirm}
+          onToggle={() => setPilotConfirm(!pilotConfirm)}
+          label={tr('Confirm before acting')}
+        />
+      </Row>
+
+      <Row
+        label={tr('Mute Pilot announcements')}
+        description={tr(
+          'Pilot does not say its steps aloud while it works; the texts on screen stay',
+        )}
+      >
+        <Switch
+          on={pilotMuted}
+          onToggle={() => setPilotMuted(!pilotMuted)}
+          label={tr('Mute Pilot announcements')}
+        />
       </Row>
 
       <Row label={tr('Gmail address')} description={tr('To read mail and draft replies')}>

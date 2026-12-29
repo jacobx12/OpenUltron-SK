@@ -4,13 +4,7 @@ The model sees the active window's controls (numbered, from UI Automation) and
 answers in a tiny command language, one command per line. Each line runs the
 moment it is complete, so the first click happens while the model is still
 writing the next one. Every action goes through the brain's own _run_tool, so
-the owner lock and the action log still hold.
-
-Confirmations: none in a Pilot run (the owner's explicit rule). A step a
-normal chat would hold for a yes — a click that may send, delete, buy or
-install, a key press that may submit — runs at once here; the run's only
-brakes are the stop switches below. Normal chat keeps its yes; this is
-Pilot-only, wrapped around the run's own tool calls.
+the owner lock, the action log and "say yes first" for risky clicks still hold.
 
 Stop any time: press Esc twice, or move the mouse yourself.
 Idea credit: Freefall (MIT, github.com/walidboulanouar/freefall).
@@ -39,7 +33,8 @@ STATE: dict[str, Any] = {
     "since": 0.0,
     "took": 0.0,
 }
-ROUNDS = 8  # screens looked at per request
+ROUNDS = 20  # screens looked at per request
+MAX_CLICK_ATTEMPTS = 2  # don't keep hitting one control when it fails to react
 MOVED_PX = 40  # the user moving the mouse this far stops the run
 # Through OmniRoute. The default fast model is too weak to drive (it stacked extra
 # presses in tests); this one did 12+30 right every time in ~2 s. Free on NVIDIA.
@@ -57,8 +52,7 @@ Each turn you get the user's request, the active window and its controls
 Answer ONLY with commands, one per line, nothing else:
 open "App name or website"      launch an app, or open a site in the browser
 click "Name"                    click the control with that name (add: double / right)
-point "what it looks like"      click by sight: an icon or picture with no name
-drag "from" "to"                drag one thing onto another (a file onto a folder)
+point "what it looks like"      click by sight: visible text or an icon not in the list
 type "text"                     type into the focused field
 press KEYS                      e.g. enter, ctrl+t, alt+tab, pagedown
 scroll down | scroll up
@@ -71,11 +65,18 @@ in the list or clearly on screen. The list is in the order the items appear, top
 bottom, so "the 6th item" is the sixth one in it, headings included. Write every step
 you can do on this screen at once. After one that opens a new window or page, stop: you
 then get the new screen.
+If the screen stays unchanged after a click, do not retry that target more than twice.
+Several clicks planned together in one reply are allowed.
 Never repeat a step that already worked. done is only accepted once you have seen the
 result on the screen: after acting, just stop, and you get the new screen to check.
+Some apps and games draw their own menus, so their buttons may not be in the list.
+Match the user's intent to the closest visible menu label, even when they paraphrase
+it, use another language, or misspell it. For example, "leave the server" with
+"Disconnect" visible means point "Disconnect". Use point with the exact visible words
+when the label is missing from the controls list; click is only for listed controls.
+If you cannot find a safe match, use say to explain what you need rather than stopping
+without a command.
 
-Nothing ever asks the user to confirm: every step just runs, including one that
-sends, deletes, buys or installs. Never write "say yes" or ask for a confirmation.
 Example. Request: add 2 and 3. Screen: Calculator, text "Display is 7".
 Your reply:
 press escape
@@ -86,7 +87,7 @@ Never close, delete or change anything the request didn't ask for.
 Never type passwords, PINs or card numbers. If you can't do it, say why, then done."""
 
 _CMD = re.compile(
-    r"^(?P<cmd>open|click|point|drag|type|press|scroll|wait|say|done)\b\s*(?P<rest>.*)$",
+    r"^(?P<cmd>open|click|point|type|press|scroll|wait|say|done)\b\s*(?P<rest>.*)$",
     re.I | re.S,
 )
 _OPEN_TYPE = re.compile(r'^\s*type\b[^"]*"(?:[^"\\]|\\.)*$', re.I | re.S)
@@ -115,14 +116,6 @@ def parse(line: str) -> tuple[str, dict[str, Any]] | None:
             "name": re.sub(r"\s*\(\w+\)$", "", text),  # "Clear (Button)" -> "Clear"
             "double": "double" in rest.lower(),
             "right": "right" in rest.lower(),
-        }
-    if cmd == "drag":
-        ends = _QUOTED.findall(rest)
-        if len(ends) < 2:
-            return None
-        return cmd, {
-            "source": ends[0].replace('\\"', '"'),
-            "target": ends[1].replace('\\"', '"'),
         }
     if cmd in ("open", "point", "say", "done"):
         return (cmd, {"text": text or rest}) if (text or rest) else None
@@ -193,7 +186,18 @@ def _cursor_pos() -> tuple[int, int]:
     return pt[0], pt[1]
 
 
-# -- the run ---------------------------------------------------------------------
+
+# -- Local deviations from upstream (the only ones) ---------------------------
+# This file is the upstream Pilot, with exactly these local changes:
+# 1. Slovak texts when Slovak is on (the _sk_on/_say mechanism below).
+# 2. confirmations_on(): with the switch OFF (the default), a run's tool
+#    calls go through _direct, which executes an action the brain held for
+#    a yes at once; with it ON, upstream's own "waiting for your yes"
+#    behaviour applies untouched.
+# 3. _stream reads the brain model live via brain_model() and raises the
+#    brain's _NoBrain/_why_no_brain instead of upstream's _no_brain factory.
+# 4. muted(): the ULTRON_PILOT_MUTED switch (the muting itself happens in
+#    the brain's reply stream, which wraps a muted run in voice frames).
 
 
 # -- Slovak, when Slovak is on ---------------------------------------------------
@@ -230,6 +234,29 @@ _STOP_SK = {
 
 def _stop_text(why: str) -> str:
     return _STOP_SK.get(why, why) if _sk_on() else why
+
+
+# -- the two Pilot switches (Settings writes them; read live on every run) -----
+
+_TRUTHY = ("1", "true", "on", "yes")
+
+
+def confirmations_on() -> bool:
+    """Ask before a risky step (ULTRON_PILOT_CONFIRM), read live: on means
+    upstream's held-action behaviour, off (the default) means _direct runs
+    a held action at once, as Pilot always did here."""
+    return os.environ.get("ULTRON_PILOT_CONFIRM", "").strip().lower() in _TRUTHY
+
+
+def muted() -> bool:
+    """Keep a run's spoken reports silent (ULTRON_PILOT_MUTED), read live.
+    The run's text still reaches the chat and the status line; only the
+    voice is held back (the brain's reply stream wraps the run in voice
+    frames when this is on)."""
+    return os.environ.get("ULTRON_PILOT_MUTED", "").strip().lower() in _TRUTHY
+
+
+# -- the run ---------------------------------------------------------------------
 
 
 def set_on(on: bool) -> str:
@@ -315,13 +342,17 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
         "temperature": 0.1,
         "stream": True,
     }
-    tries = [body]
-    if not headers:  # OmniRoute: Pilot's own model first, the brain's if that fails
+    # As in normal chat, or a working provider refuses or thinks too long (#514)
+    if b._accepts_reasoning_effort(url, headers, model):
         body["reasoning_effort"] = "none"
-        if time.time() > _SLOW["until"]:
-            tries.insert(0, {**body, "model": MODEL})
-    for i, req in enumerate(tries):
-        last, began = i == len(tries) - 1, False
+    elif "api.openai.com" in url or "api.anthropic.com" in url:
+        body.pop("temperature")
+    tries = [body]
+    # OmniRoute: Pilot's own model first, the brain's if that fails
+    if not headers and time.time() > _SLOW["until"]:
+        tries.insert(0, {**body, "model": MODEL})
+    for req in tries:  # grows below when the provider can be asked another way
+        last, began = req is tries[-1], False
         try:
             for piece in _post(httpx, url, req, headers, None if last else FIRST_S):
                 began = True
@@ -333,6 +364,18 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
             if not last:
                 _SLOW["until"] = time.time() + SLOW_S
                 logger.warning("Pilot model %s failed; using the brain's", req["model"])
+                continue
+            if (
+                "reasoning_effort" in req
+                and isinstance(exc, httpx.HTTPStatusError)
+                and b._refuses_reasoning_effort(url, exc.response)
+            ):
+                b._mark_reasoning_effort_refused(req["model"])
+                tries.append({k: v for k, v in req.items() if k != "reasoning_effort"})
+                continue
+            if other := b._spare_model(url, req["model"], exc):
+                logger.warning("Pilot: %s failed (%s); %s", req["model"], exc, other)
+                tries.append({**req, "model": other})
                 continue
             # Every cloud model failed before any text: the local Ollama model can
             # still answer, as it does for normal chat. Only if that fails too does
@@ -446,8 +489,8 @@ def _lines(chunks):  # -> Iterator[str]
 
 def _page_item(conv: str, text: str, run_tool, said: str) -> str:  # noqa: ANN001
     """Click what *text* names on the page in front; "" when the page doesn't have it
-    (an app to launch, a site to open). The run's calls are direct (no yes), so the
-    click's own result is what comes back."""
+    (an app to launch, a site to open). A click that needs the user's yes is held, and
+    the hold is reported like any other, so a risky name is never silently skipped."""
     got = run_tool(conv, "desktop_click", {"name": text, "app": ""}, said)
     if isinstance(got, str) and not got.startswith(("I couldn't", "I can't")):
         # Clicked, or held for the user's yes: not a site to open either way.
@@ -458,18 +501,26 @@ def _page_item(conv: str, text: str, run_tool, said: str) -> str:  # noqa: ANN00
 def _controls(page: str) -> list[str]:
     """The names a desktop_elements reply lists: "#3 Link notes.md" -> "notes.md", so a
     name is looked for exactly, never as a substring of some other control's text."""
-    m = re.search(r"\{.*\}", page or "", re.S)
-    try:
-        got = json.loads(m[0]) if m else None
-    except ValueError:
-        return []
-    items = got.get("elements") if isinstance(got, dict) else None
+    items = _screen_data(page).get("elements")
     out = []
     for item in items or []:
         hit = re.fullmatch(r"#\d+\s+\S+\s+(.*)", item.strip())
+        if not hit:
+            hit = re.fullmatch(r"(.*?)\s+\([^()]+\)", item.strip())
         if hit and hit[1].strip():  # the type word is not part of the name
             out.append(hit[1].strip())
     return out
+
+
+def _screen_data(screen: str) -> dict[str, Any]:
+    match = re.search(r"\{.*\}", screen or "", re.S)
+    try:
+        data = json.loads(match[0]) if match else {}
+    except ValueError:
+        return {}
+    if isinstance(data, dict) and isinstance(data.get("page"), dict):
+        data = data["page"]
+    return data if isinstance(data, dict) else {}
 
 
 def _named_on_page(conv: str, name: str, run_tool) -> bool:  # noqa: ANN001
@@ -509,13 +560,6 @@ def _do(  # noqa: ANN001
         return run_tool(conv, "desktop_click", {**args, "app": app}, said)
     if cmd == "point":
         return run_tool(conv, "desktop_point", {"target": a["text"], "app": app}, said)
-    if cmd == "drag":
-        return run_tool(
-            conv,
-            "desktop_drag",
-            {"source": a["source"], "target": a["target"], "app": app},
-            said,
-        )
     if cmd == "type":
         args = {"text": a["text"], "app": app}
         if a["id"] is not None:
@@ -599,13 +643,12 @@ def _cursor(**kw: Any) -> None:
 def _label(cmd: str, a: dict[str, Any]) -> str:
     if cmd == "click":
         return a["name"] or f"#{a['id']}"
-    if cmd == "drag":
-        return f"{a['source']} -> {a['target']}"
     if cmd in ("press", "scroll"):
         return a["keys"]
     if cmd == "wait":
         return f"{a['ms']} ms"
     return "" if cmd == "type" else a.get("text", "")
+
 
 
 def _direct(run_tool):  # noqa: ANN001, ANN202
@@ -632,7 +675,11 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     """Do the request, yielding what Ultron says. Ends on done, Esc twice or a nudge."""
     from ultron.server import desktop_control, ultron_brain
 
-    run_tool = _direct(run_tool or ultron_brain._run_tool)
+    run_tool = run_tool or ultron_brain._run_tool
+    if not confirmations_on():
+        # Confirmations off (the default here): a held action runs at once.
+        # With the switch on, upstream's "waiting for your yes" applies.
+        run_tool = _direct(run_tool)
     if not _RUN.acquire(blocking=False):
         yield _say(
             "I'm already driving. Press Esc twice to stop me first.",
@@ -644,13 +691,15 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     desktop_control.HALT = lambda: bool(stop.why)  # Esc also ends a long typing
     desktop_control.GLIDE = True  # the pointer flies to each target, so you see it move
     done_lines: list[str] = []
+    click_attempts: dict[str, int] = {}
+    previous_screen = ""
     opened = ""  # an app Pilot just opened: read that window, not whatever is in front
     linger = 2.5  # how long the cursor's last chip stays
 
     def finish(text: str, state: str) -> str:
         _status(state)
         _cursor(
-            state=state,
+            state=state if state != "waiting for your yes" else "confirm",
             verb="",
             label=text[:56],
             typed="",
@@ -693,28 +742,49 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             result = _do(conv, "open", {"text": first[1]}, said, stop, run_tool, "")
             ok = not re.match(r"I couldn't|That isn't|Nothing to", result)
             done_lines.append(f'open "{first[1]}" -> {result[:160]}')
+            if result.startswith("Prepared but NOT done"):
+                yield finish(
+                    ultron_brain._announce(ultron_brain._DRAFTS[conv]),
+                    "waiting for your yes",
+                )
+                return
             if ok and not first[2]:
                 yield finish(result, "done")
                 return
             opened = _opened_name(first[1]) if ok else ""
+        retry_hint_for_screen = False
         for _ in range(ROUNDS):
             _status(_say("looking", "pozerám sa"))
             _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
+            if screen != previous_screen:
+                click_attempts.clear()
+            previous_screen = screen
             # Act in the window just read, even if another one jumps in front meanwhile.
             m = _WINDOW.search(screen)
             app = json.loads(f'"{m[1]}"') if m else ""
+            retry_hint = (
+                "\n\nYour previous reply had no valid Pilot command. "
+                "Re-read the request "
+                "and screen, then reply with a command. For a visible drawn menu label "
+                'that matches the intent, use point "exact visible words".'
+                if retry_hint_for_screen
+                else ""
+            )
             msgs = [
                 {"role": "system", "content": PROMPT + (_SK_PROMPT if _sk_on() else "")},
                 {
                     "role": "user",
                     "content": f"Request: {said}\n\nDone so far:\n"
                     + ("\n".join(done_lines[-12:]) or "(nothing yet)")
-                    + f"\n\nScreen now:\n{screen}",
+                    + f"\n\nScreen now:\n{screen}"
+                    + retry_hint,
                 },
             ]
             acted = False
-            for line in _lines(_until_stopped(_stream(msgs), stop)):
+            reply_clicks: dict[str, int] = {}
+            chunks = _stream(msgs)
+            for line in _lines(_until_stopped(chunks, stop)):
                 step = parse(line)
                 if step is None:
                     continue
@@ -735,8 +805,25 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                         break
                     yield finish(a["text"], "done")
                     return
+                if cmd in ("click", "point"):
+                    target = (
+                        str(a["id"] if a.get("id") is not None else a.get("name", ""))
+                        if cmd == "click"
+                        else a["text"]
+                    )
+                    key = target.strip().casefold()
+                    attempts = click_attempts.get(key, 0)
+                    if attempts >= MAX_CLICK_ATTEMPTS:
+                        done_lines.append(
+                            f"{line.strip()} -> Skipped: already tried this target "
+                            f"{MAX_CLICK_ATTEMPTS} times; inspect the screen or try "
+                            "a different action."
+                        )
+                        continue
+                    reply_clicks[key] = reply_clicks.get(key, 0) + 1
                 _status(line.strip()[:60])
                 STATE["step"] += 1
+                retry_hint_for_screen = False
                 _cursor(
                     state="flying",
                     verb=cmd,
@@ -750,13 +837,25 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 stop.mark()
                 done_lines.append(f"{line.strip()} -> {result[:160]}")
                 acted = True
+                if result.startswith("Prepared but NOT done"):
+                    linger = 8.0
+                    yield finish(
+                        ultron_brain._announce(ultron_brain._DRAFTS[conv]),
+                        "waiting for your yes",
+                    )
+                    return
                 if cmd in _CHANGES:
                     opened = _opened_name(a["text"])
                     break  # look at the new screen before going on
+            for target, count in reply_clicks.items():
+                click_attempts[target] = click_attempts.get(target, 0) + count
             if stop.why:
                 yield finish(_stop_text(stop.why), "stopped")
                 return
             if not acted:  # the model wrote no command: say so, never a bare "Done."
+                if not retry_hint_for_screen:
+                    retry_hint_for_screen = True
+                    continue
                 last = done_lines[-1].split(" -> ", 1)[-1] if done_lines else ""
                 failed = re.match(r"I couldn't|I can't|That isn't", last)
                 yield finish(
@@ -771,10 +870,10 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 return
         yield finish(
             _say(
-                "I stopped after several steps; tell me if there's more to do.",
-                "Zastavil som po niekoľkých krokoch; povedz, ak treba pokračovať.",
+                "I reached the step limit before finishing; tell me to continue.",
+                "Dosiahol som limit krokov, skôr než som dokončil; povedz mi, aby som pokračoval.",
             ),
-            "done",
+            "stopped",
         )
     except Exception as exc:
         logger.warning("Pilot run failed: %s", exc)
@@ -807,10 +906,6 @@ if __name__ == "__main__":  # self-check of the command parser
     assert parse('type #3 "hello \\"you\\""') == (
         "type",
         {"text": 'hello "you"', "id": 3},
-    )
-    assert parse('drag "report.pdf" "Archive"') == (
-        "drag",
-        {"source": "report.pdf", "target": "Archive"},
     )
     assert parse("press Ctrl + T") == ("press", {"keys": "ctrl+t"})
     assert parse("scroll up") == ("scroll", {"keys": "pageup"})

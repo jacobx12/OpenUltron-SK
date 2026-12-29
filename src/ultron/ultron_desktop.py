@@ -209,6 +209,46 @@ def _stt_language() -> str:
     return os.environ.get("ULTRON_STT_LANGUAGE", "").strip().lower() or "en"
 
 
+# ULTRON_REPLY_LANGUAGE names -> language code, for the voice that reads the reply.
+_REPLY_LANGUAGE_NAMES = {
+    "slovak": "sk",
+    "slovenčina": "sk",
+    "slovencina": "sk",
+    "sk": "sk",
+    "english": "en",
+    "angličtina": "en",
+    "anglictina": "en",
+    "en": "en",
+    "hindi": "hi",
+    "hi": "hi",
+    "portuguese": "pt",
+    "brazilian portuguese": "pt",
+    "pt": "pt",
+    "spanish": "es",
+    "es": "es",
+    "italian": "it",
+    "it": "it",
+}
+
+
+def _reply_language_for(text: str) -> str | None:
+    """The language the reply to *text* will be in, as a plain code ('sk', 'en',
+    ...), for choosing the voice that reads it. The configured reply language
+    wins; otherwise Slovak/Hindi are told from the message itself (the two an
+    English voice mangles); anything else returns None and the voice module
+    detects from the reply text / falls back to its default."""
+    env = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip().lower()
+    if env in _REPLY_LANGUAGE_NAMES:
+        return _REPLY_LANGUAGE_NAMES[env]
+    from ultron import ultron_voice
+
+    if ultron_voice.is_hindi(text):
+        return "hi"
+    if ultron_voice.is_slovak(text):
+        return "sk"
+    return None
+
+
 def _omniroute_cmd() -> str | None:
     """OmniRoute's launcher (npm's global install), or None when it isn't installed."""
     appdata = os.environ.get("APPDATA")
@@ -325,9 +365,13 @@ def ensure_services() -> list[str]:
                 )
                 want_omni = False
     # Before the server, so the first reply already has a model to fall back to.
-    problem = ensure_ollama(
-        first_run.ollama_url(), bool(load_settings().get("ollama_autostart")), out
-    )
+    # Cloud-only (1.4.2): the local model is switched off on purpose, so
+    # Ollama is neither probed nor started, whatever the autostart says.
+    problem = None
+    if not first_run.cloud_only(first_run.read_keys()):
+        problem = ensure_ollama(
+            first_run.ollama_url(), bool(load_settings().get("ollama_autostart")), out
+        )
     if problem:
         problems.append(problem)
     port = _api_port()
@@ -492,6 +536,24 @@ def owner_voice(audio: np.ndarray) -> bool:
 # PortAudio is reset after a mic error; playback must not run while that happens.
 AUDIO_LOCK = threading.Lock()
 
+# espeak-ng voice names per reply language (the offline/private voice path).
+_ESPEAK_VOICES = {
+    "sk": "sk",
+    "sk-sk": "sk",
+    "en": "en",
+    "en-gb": "en-GB",
+    "en-us": "en-US",
+    "en-in": "en-IN",
+    "hi": "hi",
+    "hi-in": "hi",
+    "pt": "pt-BR",
+    "pt-br": "pt-BR",
+    "es": "es",
+    "es-es": "es",
+    "it": "it",
+    "it-it": "it",
+}
+
 
 def _words(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
@@ -515,6 +577,10 @@ class Mouth:
 
     def __init__(self, settings: dict):
         self.s = settings
+        # The language of the reply being spoken (set by Brain.ask): the voice
+        # follows it — a Slovak reply gets a Slovak voice, an English one an
+        # English one. None = let the voice module detect/decide.
+        self.lang: str | None = None
         self.q: queue.Queue[tuple[int, str]] = queue.Queue()
         # Sentences are synthesized one ahead of playback, so there's no gap between them.
         self.ready: queue.Queue[tuple[int, str, object]] = queue.Queue()
@@ -556,7 +622,9 @@ class Mouth:
     def _edge(self, text: str) -> np.ndarray | None:
         from ultron import ultron_voice
 
-        return ultron_voice.synth(text, self.s.get("voice") or None)
+        return ultron_voice.synth(
+            text, self.s.get("voice") or None, lang=getattr(self, "lang", None)
+        )
 
     def _local(self, text: str, gen: int) -> None:
         if not IS_WIN:
@@ -564,8 +632,15 @@ class Mouth:
             if not espeak:
                 log.warning("No offline voice: install espeak-ng")
                 return
+            # The offline voice follows the reply's language too, when it can.
+            cmd = [espeak]
+            voice = _ESPEAK_VOICES.get(
+                (getattr(self, "lang", None) or "").replace("_", "-").lower()
+            )
+            if voice:
+                cmd += ["-v", voice]
             # text on stdin, so a reply starting with "-" is never read as a flag
-            p = subprocess.Popen([espeak], stdin=subprocess.PIPE)
+            p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
             p.stdin.write(text.encode())
             p.stdin.close()
             while p.poll() is None:
@@ -644,6 +719,52 @@ def _persona(text: str) -> str:
     return text
 
 
+# A status frame in the reply stream: ASCII record separator, one JSON line —
+# the same format the server's event_frame writes and the HUD reads.
+EVENT_MARK = "\x1e"
+
+
+def _frames(text: str, state: dict) -> tuple[str, bool]:
+    """Strip event frames from one piece of the reply stream.
+
+    *state* carries the running speak flag ("speak", default True) and a
+    held partial frame ("buf") across pieces, since a frame can be split
+    between two stream chunks. Returns (the clean text, the speak flag as
+    it stands after this piece). A {"type": "voice", "speak": ...} frame
+    flips the flag; other frames are dropped silently. Text without any
+    frame passes through unchanged.
+    """
+    buf = state.get("buf", "") + text
+    speak = state.get("speak", True)
+    out: list[str] = []
+    while True:
+        i = buf.find(EVENT_MARK)
+        if i < 0:
+            out.append(buf)
+            buf = ""
+            break
+        out.append(buf[:i])
+        rest = buf[i + 1 :]
+        j = rest.find("\n")
+        if j < 0:  # the frame is not complete yet: hold it for the next piece
+            buf = EVENT_MARK + rest
+            break
+        line, buf = rest[:j], rest[j + 1 :]
+        try:
+            event = json.loads(line)
+        except ValueError:
+            event = None
+        if (
+            isinstance(event, dict)
+            and event.get("type") == "voice"
+            and "speak" in event
+        ):
+            speak = bool(event["speak"])
+    state["buf"] = buf
+    state["speak"] = speak
+    return "".join(out), speak
+
+
 class Brain:
     SYSTEM = (
         "You are Ultron, the user's personal AI assistant, created by your creator. Address the user as 'sir'. "
@@ -663,6 +784,10 @@ class Brain:
         return f"{cls.SYSTEM} Always reply in {reply_language}, whatever language the request is in."
 
     def ask(self, text: str, on_text=None) -> str:
+        # The reply mirrors this message's language, so the voice that reads
+        # it must follow it too (a hand-picked voice still wins for its own
+        # language — see ultron_voice.voice_for).
+        self.mouth.lang = _reply_language_for(text)
         self.history.append({"role": "user", "content": text})
         messages = [
             {"role": "system", "content": self.system_prompt()},
@@ -675,6 +800,8 @@ class Brain:
         ]
         gen = self.mouth.gen
         full = pending = ""
+        frames: dict = {"speak": True, "buf": ""}
+        speak = True
         try:
             with httpx.stream(
                 "POST",
@@ -684,17 +811,27 @@ class Brain:
                     "conversation_id": "desktop",
                     "messages": messages,
                     "spoken": True,
+                    "events": True,
                 },
             ) as r:
                 r.raise_for_status()
                 for delta in r.iter_text():
                     if gen != self.mouth.gen:  # interrupted
                         break
+                    delta, speak = _frames(delta, frames)
                     full += delta
                     pending += delta
+                    if not speak:  # a muted run: the text stays, the voice doesn't
+                        pending = ""
+                        continue
                     while m := re.match(r"^([\s\S]*?[.!?…।])(\s+)", pending):
                         self.mouth.say(_persona(m.group(1)))
                         pending = pending[m.end() :]
+                if frames["buf"].startswith(EVENT_MARK):
+                    # a last frame arrived without its newline: complete it
+                    delta, speak = _frames("\n", frames)
+                    full += delta
+                    pending = pending + delta if speak else ""
         except Exception as exc:
             log.warning("Brain request failed: %s", exc)
             full = full or (
@@ -703,8 +840,8 @@ class Brain:
                 in ("slovak", "slovenčina", "slovencina", "sk")
                 else "Sorry sir, I can't reach my brain right now."
             )
-            pending = pending or full
-        if gen == self.mouth.gen:
+            pending = pending or (full if speak else "")
+        if gen == self.mouth.gen and speak:
             self.mouth.say(_persona(pending))
         # History goes back to the cloud, so it keeps "my creator" (no name).
         self.history.append({"role": "assistant", "content": full.strip()})
@@ -768,10 +905,59 @@ _LEARN = re.compile(
 )
 
 
+# -- duplicate input guard -----------------------------------------------------
+
+# One spoken sentence can reach the brain more than once: the wake-burst path
+# and the follow-up path transcribe overlapping audio, Whisper can repeat a
+# segment, and the tail of an utterance is still in the mic buffer when the
+# follow-up window reopens — and nothing anywhere deduplicated the result, so
+# the same question was answered (and spoken) two, three, four times in a row.
+# The guard sits at the single choke point every heard sentence passes through
+# (Ears._hear, right before Brain.ask is dispatched).
+DEDUP_WINDOW_S = 8.0
+
+
+def _normalize_heard(text: str) -> str:
+    """A heard sentence reduced to what makes it 'the same sentence': case,
+    punctuation and extra spaces gone, wake prefix stripped."""
+    text = _WAKE_PREFIX.sub("", text or "")
+    return " ".join(re.findall(r"[^\W_]+", text.lower(), re.UNICODE))
+
+
+class DuplicateFilter:
+    """Accepts a heard sentence once per short window.
+
+    The same normalized sentence inside DEDUP_WINDOW_S of its last acceptance
+    is a duplicate delivery, not the user asking again; after the window it
+    passes again (a legitimately repeated question still gets its answer).
+    While Ultron itself is speaking, a repeat of the last accepted sentence
+    is dropped regardless of the window: it can only be the same exchange
+    coming back, never a new one the user means to queue behind the answer.
+    """
+
+    def __init__(self, window_s: float = DEDUP_WINDOW_S):
+        self.window_s = window_s
+        self._last_text = ""
+        self._last_at = 0.0
+
+    def accept(self, text: str, speaking: bool = False, now: float | None = None) -> bool:
+        norm = _normalize_heard(text)
+        if not norm:
+            return False
+        now = time.time() if now is None else now
+        if norm == self._last_text and (
+            speaking or now - self._last_at < self.window_s
+        ):
+            return False
+        self._last_text, self._last_at = norm, now
+        return True
+
+
 class Ears:
     def __init__(self, app: UltronApp):
         self.app = app
         self.restart = threading.Event()
+        self._heard_filter = DuplicateFilter()
 
     def _models(self):
         from faster_whisper import WhisperModel
@@ -958,6 +1144,12 @@ class Ears:
         if _STOP.match(text):
             self.app.mouth.stop()
             self.app.conversing = False
+            return
+        if not self._heard_filter.accept(
+            text, speaking=getattr(self.app.mouth, "speaking", False)
+        ):
+            log.info("Ignored: the same sentence again (duplicate delivery)")
+            self.app.set_state("idle")
             return
         self.app.conversing = True
         threading.Thread(target=self.app.brain.ask, args=(text,), daemon=True).start()
