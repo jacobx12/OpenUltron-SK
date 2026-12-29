@@ -82,11 +82,10 @@ def test_the_whole_flow_with_three_answers(home, monkeypatch):
         ("qwen3.5:2b", 2.7, True), ("qwen3.5:4b", 3.3, True)
     ))
     monkeypatch.setattr(first_run, "check_key", lambda *a, **k: True)
-    answers = iter(["1", ""])  # NVIDIA, then Slovak: Enter = áno
+    answers = iter(["1", "nvapi-newkey123456", ""])  # NVIDIA, key, Slovak: áno
     said: list[str] = []
     path = ss.run_simple_setup(
         ask=lambda _q: next(answers),
-        secret=lambda _q: "nvapi-newkey123456",
         say=said.append,
     )
     saved = first_run.read_keys(path)
@@ -98,16 +97,67 @@ def test_the_whole_flow_with_three_answers(home, monkeypatch):
     assert any("Hotovo" in line for line in said)
 
 
+def test_the_key_is_typed_into_the_plain_visible_prompt(home, monkeypatch):
+    """No hidden prompt anywhere: the key goes through the same ask() as
+    every other answer, so typing and pasting both work in the console."""
+    assert not hasattr(ss, "getpass")
+    monkeypatch.setattr(first_run, "ollama_list", lambda url=None: None)
+    monkeypatch.setattr(first_run, "check_key", lambda *a, **k: True)
+    asked: list[str] = []
+    answers = iter(["2", "sk-or-visible-key", "nie"])
+
+    def ask(question: str) -> str:
+        asked.append(question)
+        return next(answers)
+
+    ss.run_simple_setup(ask=ask, say=lambda _line: None)
+    assert any("OPENROUTER_API_KEY" in q for q in asked)
+    assert first_run.read_keys()["OPENROUTER_API_KEY"] == "sk-or-visible-key"
+
+
+def test_an_unverifiable_key_is_saved_after_a_yes(home, monkeypatch):
+    """check_key None (network, a silent service) is a warning with a
+    choice, never a hard refusal."""
+    monkeypatch.setattr(first_run, "ollama_list", lambda url=None: None)
+    monkeypatch.setattr(first_run, "check_key", lambda *a, **k: None)
+    answers = iter(["2", "sk-or-maybe-key", "", ""])  # save anyway, Slovak
+    said: list[str] = []
+    ss.run_simple_setup(ask=lambda _q: next(answers), say=said.append)
+    assert first_run.read_keys()["OPENROUTER_API_KEY"] == "sk-or-maybe-key"
+    assert any("nepodarilo overiť" in line for line in said)
+
+
+def test_an_unverifiable_key_declined_is_asked_again(home, monkeypatch):
+    monkeypatch.setattr(first_run, "ollama_list", lambda url=None: None)
+    verdicts = iter([None, True])
+    monkeypatch.setattr(first_run, "check_key", lambda *a, **k: next(verdicts))
+    answers = iter(["2", "sk-or-first", "nie", "sk-or-second", ""])
+    ss.run_simple_setup(ask=lambda _q: next(answers), say=lambda _line: None)
+    assert first_run.read_keys()["OPENROUTER_API_KEY"] == "sk-or-second"
+
+
+def test_a_refused_key_is_asked_again(home, monkeypatch):
+    monkeypatch.setattr(first_run, "ollama_list", lambda url=None: None)
+    verdicts = iter([False, True])
+    monkeypatch.setattr(first_run, "check_key", lambda *a, **k: next(verdicts))
+    answers = iter(["2", "sk-or-wrong", "", "sk-or-right", ""])
+    said: list[str] = []
+    ss.run_simple_setup(ask=lambda _q: next(answers), say=said.append)
+    assert first_run.read_keys()["OPENROUTER_API_KEY"] == "sk-or-right"
+    assert any("odmietla" in line for line in said)
+
+
 def test_local_only_flow_asks_no_key(home, monkeypatch):
     monkeypatch.setattr(first_run, "ollama_list", lambda url=None: None)
     answers = iter(["4", "nie"])
-    asked_secrets: list[str] = []
-    ss.run_simple_setup(
-        ask=lambda _q: next(answers),
-        secret=lambda q: asked_secrets.append(q) or "",
-        say=lambda _line: None,
-    )
-    assert asked_secrets == []  # no provider, no key question
+    asked: list[str] = []
+
+    def ask(question: str) -> str:
+        asked.append(question)
+        return next(answers)
+
+    ss.run_simple_setup(ask=ask, say=lambda _line: None)
+    assert not any("API_KEY" in q for q in asked)  # no provider, no key question
     saved = first_run.read_keys()
     assert saved["ULTRON_PROVIDER"] == ""
     assert saved.get("ULTRON_STT_LANGUAGE", "") == ""  # 'nie' left it off

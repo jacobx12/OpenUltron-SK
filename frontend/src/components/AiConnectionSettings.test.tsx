@@ -111,4 +111,51 @@ describe('connection settings API', () => {
       '/v1/settings/connection/test',
     );
   });
+
+  it('files a key for another provider without switching the brain', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(STATE));
+    const { saveConnectionSettings } = await import('../lib/api');
+    await saveConnectionSettings({
+      api_key_provider: 'openai',
+      api_key: 'sk-openai-1',
+    });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.api_key_provider).toBe('openai');
+    expect(body.api_key).toBe('sk-openai-1');
+    expect(body.provider).toBeUndefined();
+  });
+
+  it('saves the Atlas Cloud key as its own field', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(STATE));
+    const { saveConnectionSettings } = await import('../lib/api');
+    await saveConnectionSettings({ atlascloud_api_key: 'atlas-1' });
+    const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
+    expect(body.atlascloud_api_key).toBe('atlas-1');
+  });
+
+  it('reads the OpenRouter catalog prices per token', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        data: [
+          {
+            id: 'anthropic/claude-sonnet-4.5',
+            pricing: { prompt: '0.000003', completion: '0.000015' },
+          },
+          { id: 'x/free-thing:free', pricing: { prompt: '0', completion: '0' } },
+          { id: 'x/no-price' },
+        ],
+      }),
+    );
+    const { fetchOpenRouterCatalog } = await import('../lib/api');
+    const catalog = await fetchOpenRouterCatalog();
+    expect(String(fetchMock.mock.calls[0][0])).toBe(
+      'https://openrouter.ai/api/v1/models',
+    );
+    expect(catalog['anthropic/claude-sonnet-4.5']).toEqual({
+      prompt: 0.000003,
+      completion: 0.000015,
+    });
+    expect(catalog['x/free-thing:free']).toEqual({ prompt: 0, completion: 0 });
+    expect(catalog['x/no-price']).toBeUndefined();
+  });
 });

@@ -4,7 +4,8 @@ Autorov terminálový sprievodca (``ultron.first_run``) sa pýta na všetko;
 toto sa pýta len na to, čo sa samo rozhodnúť nedá:
 
 1. ktorú AI chceš (NVIDIA / OpenRouter / Gemini / len lokálne),
-2. kľúč k nej (Enter = ponechať ten, čo už je uložený),
+2. kľúč k nej (píše sa normálne, viditeľne — používateľ si to tak
+   výslovne zvolil; Enter = ponechať ten, čo už je uložený),
 3. či má Ultron hovoriť a počúvať po slovensky (predvolene áno).
 
 Zvyšok doplní samo: najsilnejší nájdený Ollama model ako zálohu aj na
@@ -16,7 +17,6 @@ rovnaké ako pri veľkom setupe. Spúšťa ho ``Nastavenie.cmd``, resp.
 
 from __future__ import annotations
 
-import getpass
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -132,16 +132,17 @@ def _pick_provider(ask: Ask, say: Say, current: str) -> str:
         say(f"Napíš číslo od 1 do {len(CHOICES)}.")
 
 
-def _ask_key(ask: Ask, secret: Ask, say: Say, provider: str, current: str) -> str:
+def _ask_key(ask: Ask, say: Say, provider: str, current: str) -> str:
     base, key_name, _default = first_run.providers()[provider]
     url = next((c.url for c in first_run.CHOICES if c.provider == provider), "")
     if url:
         say(f"Kľúč zadarmo získaš tu: {url}")
-    say("Písanie je skryté. Vložíš pravým klikom alebo Ctrl+V a potvrdíš Enterom.")
+    say("Kľúč sa pri písaní normálne zobrazí — je to tvoj počítač a tvoja voľba.")
+    say("Napíš ho alebo vlož (Ctrl+V, pravý klik) a potvrď Enterom.")
     shown = first_run.mask(current) if current else ""
     prompt = f"{key_name} [Enter = ponechať {shown}]: " if current else f"{key_name}: "
     while True:
-        key = secret(prompt).strip()
+        key = ask(prompt).strip()
         if not key:
             return current
         if key == "-":
@@ -154,8 +155,13 @@ def _ask_key(ask: Ask, secret: Ask, say: Say, provider: str, current: str) -> st
             say("  [OK] Kľúč funguje.")
             return key
         if ok is None:
-            say("  [!] Kľúč sa nepodarilo overiť (internet? služba mlčí). Ukladám ho aj tak.")
-            return key
+            # Not a refusal: the check could not tell (network, a silent
+            # service, a gateway quirk). Never a hard no — the user decides.
+            say("  [!] Kľúč sa nepodarilo overiť — internet, alebo služba práve mlčí.")
+            say("      Nie je to dôkaz, že je zlý.")
+            if _ano(ask, "Uložiť ho aj napriek tomu?", True):
+                return key
+            continue
         say("  [X] Služba tento kľúč odmietla.")
         if not _ano(ask, "Zadať ho znova?", True):
             return key
@@ -163,10 +169,14 @@ def _ask_key(ask: Ask, secret: Ask, say: Say, provider: str, current: str) -> st
 
 def run_simple_setup(
     ask: Ask = input,
-    secret: Ask = getpass.getpass,
     say: Say = print,
 ) -> Path:
-    """The 3 questions, the automatic rest, and the save. Returns the file."""
+    """The 3 questions, the automatic rest, and the save. Returns the file.
+
+    Every answer — the key included — is typed into the same plain, visible
+    prompt: the hidden getpass prompt this used before swallows Ctrl+V and
+    right-click paste in the Windows console, which is exactly how a good
+    key ends up typed wrong (and then "refused")."""
     existing = first_run.read_keys()
     say("Nastavenie Ultronu")
     say("-------------------")
@@ -177,7 +187,7 @@ def run_simple_setup(
         say("")
         say("2. otázka: Tvoj API kľúč k tejto AI.")
         current = existing.get(first_run.providers()[provider][1], "")
-        key = _ask_key(ask, secret, say, provider, current)
+        key = _ask_key(ask, say, provider, current)
     say("")
     say("3. otázka: Slovenčina?")
     slovak = _ano(ask, "Má Ultron počúvať a odpovedať po slovensky?", True)

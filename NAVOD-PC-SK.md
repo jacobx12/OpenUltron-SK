@@ -1,6 +1,6 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** OpenUltronu 1.2.0 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.2.1 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
@@ -11,6 +11,16 @@ terminálový sprievodca už netreba. AI, kľúč, model, slovenčinu, Gmail aj
 Ollama zálohu nastavíš graficky priamo v appke (pozri „Nastavenie v appke“
 nižšie), alebo dvojklikom na **`Nastavenie.cmd`** — ten sa po slovensky
 spýta len na 3 veci a zvyšok doplní sám.
+
+**Nové v 1.2.1 — opravy podľa tvojho testu:** kľúč sa v `Nastavenie.cmd`
+aj v appke zadáva normálne — dá sa písať aj vkladať (Ctrl+V) a vedľa
+poľa je oko, ktorým si vložený kľúč skontroluješ. Kontrola kľúča už
+neodmietne dobrý kľúč (overuje sa skutočnou požiadavkou, tak ako appka
+pracuje) a keď sa kľúč overiť nedá, spýta sa, či ho uložiť aj tak.
+Panel **Cloud Models** vo výbere modelov je napojený na to isté
+nastavenie: kľúč sa naozaj uloží (aj po reštarte), pri každom
+providerovi je **Test** a stav online a modely majú odznak **Zadarmo**,
+prípadne cenu podľa katalógu providera.
 
 ## Čo potrebuješ
 
@@ -39,8 +49,15 @@ po slovensky, bez terminálu a bez ručného editovania súborov:
 - **Poskytovateľ AI** — klikací zoznam (NVIDIA, OpenRouter, Gemini, GLM,
   OpenAI, Claude, DeepSeek, iná kompatibilná služba, alebo len lokálne).
 - **API kľúč** — vlož ho do poľa a stlač **Test**: appka kľúč skutočne
-  overí u providera a povie, či funguje. Uložený kľúč sa ukazuje len
+  overí u providera a povie, či funguje. Vedľa poľa je **oko** — prepne
+  pole na viditeľný text, aby si si skontroloval, čo si vložil (to isté
+  oko má aj pole hesla aplikácie Gmail). Uložený kľúč sa ukazuje len
   maskovaný (napr. `...M8K-`), celý ho nevidí nikto.
+- **Výber modelov (Cloud Models)** — tie isté kľúče spravuješ aj vo
+  výbere modelov: pri každom providerovi je pole na kľúč, **Test** a
+  stav, či je online, pri modeli tlačidlo **Nastaviť ako predvolené**
+  a odznak **Zadarmo** alebo cena. Všetko sa ukladá do toho istého
+  `cloud-keys.env` ako tu v Settings.
 - **Model** — pri NVIDIA je predvyplnený overený
   `nvidia/nemotron-3.5-super-vl-120b-a12b` (odpovedá správne a rýchlo;
   predvolený Lightning často odpovedá prázdnym textom, appka ťa na to
@@ -58,8 +75,10 @@ po slovensky, bez terminálu a bez ručného editovania súborov:
 
 Ak appka ešte nebeží, dvojklik na **`Nastavenie.cmd`** v priečinku balíka.
 Po slovensky sa spýta len na 3 veci: **1)** ktorú AI chceš (NVIDIA /
-OpenRouter / Gemini / len lokálne), **2)** kľúč (písanie je skryté, Enter
-ponechá uložený, kľúč sa rovno overí), **3)** či má hovoriť po slovensky
+OpenRouter / Gemini / len lokálne), **2)** kľúč (pri písaní sa normálne
+zobrazí — je to tvoj počítač a tvoja voľba; dá sa písať aj vkladať,
+Enter ponechá uložený a kľúč sa rovno overí; keď sa overiť nedá, spýta
+sa, či ho uložiť aj napriek tomu), **3)** či má hovoriť po slovensky
 (predvolene áno). Zvyšok doplní sám: nájde Ollamu, najsilnejší model dá
 ako zálohu aj na čítanie obrazovky a pri NVIDIA predvyplní overený model.
 

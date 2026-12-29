@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { tr } from '../lib/ui';
+import { SecretInput } from './SecretInput';
 import {
   getConnectionSettings,
   saveConnectionSettings,
@@ -81,6 +82,8 @@ export function AiConnectionSettings() {
   const [testResult, setTestResult] = useState<{ ok: boolean | null; detail: string } | null>(null);
   const [testing, setTesting] = useState(false);
   const [saveMsg, setSaveMsg] = useState('');
+  const [showKey, setShowKey] = useState(false);
+  const [showGmailPassword, setShowGmailPassword] = useState(false);
 
   const fill = (s: ConnectionSettings) => {
     setState(s);
@@ -208,15 +211,15 @@ export function AiConnectionSettings() {
               : tr('Not set yet')
           }
         >
-          <input
-            type="password"
+          <SecretInput
             value={keyInput}
-            onChange={(e) => {
-              setKeyInput(e.target.value);
+            onChange={(v) => {
+              setKeyInput(v);
               setTestResult(null);
             }}
+            visible={showKey}
+            onToggleVisible={() => setShowKey(!showKey)}
             placeholder={current.key_set ? tr('Type to replace it') : current.key_name}
-            autoComplete="off"
             className={inputCls}
             style={inputStyle}
           />
@@ -307,12 +310,12 @@ export function AiConnectionSettings() {
             : '') + tr('An app password from Google, not your real password')
         }
       >
-        <input
-          type="password"
+        <SecretInput
           value={gmailPassword}
-          onChange={(e) => setGmailPassword(e.target.value)}
+          onChange={setGmailPassword}
+          visible={showGmailPassword}
+          onToggleVisible={() => setShowGmailPassword(!showGmailPassword)}
           placeholder={state.gmail_password_set ? tr('Type to replace it') : 'xxxx xxxx xxxx xxxx'}
-          autoComplete="off"
           className={inputCls}
           style={inputStyle}
         />

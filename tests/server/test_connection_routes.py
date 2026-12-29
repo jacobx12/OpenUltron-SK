@@ -159,3 +159,61 @@ def test_key_test_without_a_key_says_so(client):
         "/v1/settings/connection/test", json={"provider": "bogus", "api_key": "x"}
     )
     assert r.json()["ok"] is None
+
+
+def test_a_key_can_be_filed_for_another_provider(client):
+    """The Cloud Models panel saves a key for a provider the brain is not
+    using: the key lands in the file, ULTRON_PROVIDER does not move."""
+    first_run.write_keys({"ULTRON_PROVIDER": "openrouter"})
+    r = client.post(
+        "/v1/settings/connection",
+        json={"api_key_provider": "openai", "api_key": "sk-openai-123456"},
+    )
+    assert r.status_code == 200
+    saved = first_run.read_keys()
+    assert saved["OPENAI_API_KEY"] == "sk-openai-123456"
+    assert saved["ULTRON_PROVIDER"] == "openrouter"
+    r = client.post(
+        "/v1/settings/connection",
+        json={"api_key_provider": "bogus", "api_key": "x"},
+    )
+    assert r.status_code == 422
+
+
+def test_atlascloud_key_roundtrip_and_masked_state(client):
+    secret = "atlas-abcdef1234567890KEY"
+    r = client.post(
+        "/v1/settings/connection", json={"atlascloud_api_key": secret}
+    )
+    assert r.status_code == 200
+    assert first_run.read_keys()["ATLASCLOUD_API_KEY"] == secret
+    body = r.json()
+    assert secret not in r.text
+    atlas = next(e for e in body["extra_keys"] if e["name"] == "atlascloud")
+    assert atlas["key_set"] is True and atlas["key_masked"] == "...0KEY"
+    # A key-only save never turns Atlas into the brain provider.
+    assert body["provider"] != "atlascloud"
+    client.post("/v1/settings/connection", json={"atlascloud_api_key": ""})
+    assert first_run.read_keys()["ATLASCLOUD_API_KEY"] == ""
+
+
+def test_atlascloud_key_test_uses_its_gateway(client, monkeypatch):
+    seen = {}
+
+    def fake_check(base, key, model=""):
+        seen.update(base=base, key=key, model=model)
+        return True
+
+    monkeypatch.setattr(first_run, "check_key", fake_check)
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "atlascloud", "api_key": "atlas-x"},
+    )
+    assert r.json() == {"ok": True, "detail": "The key works"}
+    assert seen == {
+        "base": "https://api.atlascloud.ai/v1",
+        "key": "atlas-x",
+        "model": "openai/gpt-4.1-mini",  # the routing prefix is stripped
+    }
+    r = client.post("/v1/settings/connection/test", json={"provider": "atlascloud"})
+    assert r.json()["ok"] is False  # nothing saved, nothing sent

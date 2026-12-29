@@ -44,6 +44,16 @@ data or updates with it.
 - For NVIDIA the verified `nvidia/nemotron-3.5-super-vl-120b-a12b` model is
   pre-filled (the default Lightning often answers with empty text)
 
+**Fixes in PC 1.2.1** (from live testing): keys are typed and pasted
+normally everywhere — in `Nastavenie.cmd`, in Settings and in the Cloud
+Models panel — with an eye toggle to check what you pasted. The key check
+no longer refuses a working key (it verifies with a real request, the way
+the app itself calls the provider; when a check cannot be completed, you
+are asked instead of refused). The Cloud Models panel now saves its keys
+into the same `cloud-keys.env` (they persist across restarts), shows a
+**Test** button and an online status per provider, a **Set as default**
+action per model, and **Free** badges / catalog prices next to models.
+
 Everything else is OpenUltron as upstream ships it: the voice assistant with the
 "Ultron" wake word, free AI keys (OpenRouter / NVIDIA / Google) or paid ones
 (Claude / OpenAI), on-device Gemma, routines, teach mode, memory, camera vision,
@@ -104,6 +114,11 @@ vedľa originálu a nemieša s ním dáta ani aktualizácie.
   v Nastaveniach (provider, kľúč s tlačidlom Test, model, prepínač
   Slovenčina, Gmail, Ollama záloha) a skript **Nastavenie.cmd** — len
   3 otázky po slovensky, zvyšok sa doplní sám
+- Opravy v PC 1.2.1: kľúče sa všade zadávajú normálne (písanie aj
+  vkladanie, s okom na kontrolu), kontrola kľúča už neodmietne funkčný
+  kľúč a panel Cloud Models ukladá kľúče do toho istého nastavenia —
+  s Testom, stavom online, nastavením predvoleného modelu a odznakmi
+  Zadarmo/cenami pri modeloch
 
 **Inštalácia:** stiahni APK zo stránky [Releases](../../releases), povoľ
 inštaláciu z prehliadača/súborov, keď sa Android spýta, a nainštaluj. Potom

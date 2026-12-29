@@ -191,17 +191,40 @@ def key_refused(r: httpx.Response) -> bool:
 
 def check_key(base: str, key: str, model: str = "") -> bool | None:
     """True: the provider accepts the key. False: it refuses it. None: can't tell
-    (offline, or the provider has no models list)."""
+    (offline, or the provider has no models list).
+
+    The probe asks the way the app itself asks — a real, tiny completion with
+    a message in it. The old probe sent an empty ``{"model": ...}`` body,
+    which no part of the app ever sends, and gateways answer it
+    inconsistently: a working OpenRouter key was reported refused by the
+    setups while the same key answered fine in the app (measured live: a
+    valid key gets a 400 for the empty body, a 200 for a real message). Only
+    a 401, or a 400 that names the key, proves refusal here; a 403/404/429
+    from the completion says the model or the gateway objected, not that the
+    key is bad, so it reads as "can't tell"."""
     base, auth = base.rstrip("/"), {"Authorization": f"Bearer {key}"}
     try:
         r = httpx.get(f"{base}/models", headers=auth, timeout=8)
         if r.is_success and model:
-            # NVIDIA and OpenRouter list their models for any key (issue #309). An empty
+            # NVIDIA and OpenRouter list their models for any key (issue #309). A real
             # request is refused for a bad key, and costs nothing for a good one.
-            url = f"{base}/chat/completions"
-            chat = httpx.post(url, headers=auth, json={"model": model}, timeout=8)
-            if key_refused(chat):
+            chat = httpx.post(
+                f"{base}/chat/completions",
+                headers=auth,
+                json={
+                    "model": model,
+                    "messages": [{"role": "user", "content": "ping"}],
+                    "max_tokens": 1,
+                },
+                timeout=20,
+            )
+            if chat.is_success:
+                return True
+            if chat.status_code == 401:
                 return False
+            if chat.status_code == 400 and key_refused(chat):
+                return False  # Google naming the key itself (#355)
+            return None
     except httpx.HTTPError:
         return None
     if key_refused(r):

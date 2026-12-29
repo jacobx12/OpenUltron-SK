@@ -1237,11 +1237,21 @@ export interface ConnectionProvider {
   base_url: string;
 }
 
+export interface ConnectionExtraKey {
+  name: string;
+  key_name: string;
+  key_set: boolean;
+  key_masked: string;
+  base_url: string;
+  default_model: string;
+}
+
 export interface ConnectionSettings {
   provider: string;
   brain_model: string;
   api_base: string;
   providers: ConnectionProvider[];
+  extra_keys: ConnectionExtraKey[];
   slovak: boolean;
   gmail_address: string;
   gmail_password_set: boolean;
@@ -1258,6 +1268,8 @@ export interface ConnectionSettings {
 export interface ConnectionSave {
   provider?: string;
   api_key?: string | null;
+  api_key_provider?: string;
+  atlascloud_api_key?: string | null;
   brain_model?: string;
   api_base?: string;
   slovak?: boolean;
@@ -1300,4 +1312,31 @@ export async function testConnectionKey(test: {
   });
   if (!res.ok) throw new Error(`Failed to test the key: ${res.status}`);
   return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// OpenRouter's public model catalog (for the free/price tags in the model
+// picker). Plain fetch: it is a public list, no key and no local-server auth
+// goes there. Prices come back per token, as strings.
+// ---------------------------------------------------------------------------
+
+export interface OpenRouterPrice {
+  prompt: number;
+  completion: number;
+}
+
+export async function fetchOpenRouterCatalog(): Promise<Record<string, OpenRouterPrice>> {
+  const res = await fetch('https://openrouter.ai/api/v1/models');
+  if (!res.ok) throw new Error(`Failed to read the OpenRouter catalog: ${res.status}`);
+  const data = await res.json();
+  const out: Record<string, OpenRouterPrice> = {};
+  for (const m of data?.data ?? []) {
+    if (typeof m?.id !== 'string') continue;
+    const prompt = Number(m?.pricing?.prompt);
+    const completion = Number(m?.pricing?.completion);
+    if (Number.isFinite(prompt) && Number.isFinite(completion)) {
+      out[m.id] = { prompt, completion };
+    }
+  }
+  return out;
 }

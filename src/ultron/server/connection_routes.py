@@ -53,6 +53,17 @@ SLOVAK_VALUES = {
 }
 
 
+# Atlas Cloud is not a brain provider (the brain cannot think with it
+# directly), but its models are picked in the Cloud Models panel and the
+# cloud router reads ATLASCLOUD_API_KEY from the very same keys file — so
+# the key is saved and tested here too, as a key-only entry, never as
+# ULTRON_PROVIDER.
+ATLAS_BASE = "https://api.atlascloud.ai/v1"
+ATLAS_KEY_NAME = "ATLASCLOUD_API_KEY"
+ATLAS_MODEL = "atlascloud/openai/gpt-4.1-mini"  # as the panel lists it
+ATLAS_MODEL_FACING = "openai/gpt-4.1-mini"  # as the gateway knows it
+
+
 def recommended_model(provider: str) -> str:
     if provider in RECOMMENDED_MODELS:
         return RECOMMENDED_MODELS[provider]
@@ -80,11 +91,22 @@ def connection_state(values: dict[str, str] | None = None) -> dict:
     host = v.get("OLLAMA_HOST", "")
     models = first_run.ollama_list(host or None)
     gmail_password = v.get("GMAIL_APP_PASSWORD", "")
+    atlas_key = v.get(ATLAS_KEY_NAME, "")
     return {
         "provider": v.get("ULTRON_PROVIDER", ""),
         "brain_model": v.get("ULTRON_BRAIN_MODEL", ""),
         "api_base": v.get("ULTRON_API_BASE", ""),
         "providers": providers,
+        "extra_keys": [
+            {
+                "name": "atlascloud",
+                "key_name": ATLAS_KEY_NAME,
+                "key_set": bool(atlas_key),
+                "key_masked": first_run.mask(atlas_key) if atlas_key else "",
+                "base_url": ATLAS_BASE,
+                "default_model": ATLAS_MODEL,
+            }
+        ],
         "slovak": all(v.get(k) == val for k, val in SLOVAK_VALUES.items()),
         "gmail_address": v.get("GMAIL_ADDRESS", ""),
         "gmail_password_set": bool(gmail_password),
@@ -109,6 +131,10 @@ class ConnectionSave(BaseModel):
 
     provider: str | None = None  # "" = local only (Ollama)
     api_key: str | None = None  # for the provider; None keeps, "" clears
+    api_key_provider: str | None = None  # file api_key under this provider
+    # instead of the brain provider (the Cloud Models panel saves keys for
+    # providers the brain is not currently using)
+    atlascloud_api_key: str | None = None  # key-only; None keeps, "" clears
     brain_model: str | None = None
     api_base: str | None = None
     slovak: bool | None = None
@@ -129,8 +155,16 @@ def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
         v["ULTRON_PROVIDER"] = provider
     if save.api_base is not None:
         v["ULTRON_API_BASE"] = save.api_base.strip()
-    if save.api_key is not None and provider in PROVIDERS:
+    if save.api_key_provider is not None:
+        key_provider = save.api_key_provider.strip().lower()
+        if key_provider not in PROVIDERS:
+            raise ValueError(f"Unknown provider '{save.api_key_provider}'")
+        if save.api_key is not None:
+            v[PROVIDERS[key_provider][1]] = save.api_key.strip()
+    elif save.api_key is not None and provider in PROVIDERS:
         v[PROVIDERS[provider][1]] = save.api_key.strip()
+    if save.atlascloud_api_key is not None:
+        v[ATLAS_KEY_NAME] = save.atlascloud_api_key.strip()
     if save.brain_model is not None:
         v["ULTRON_BRAIN_MODEL"] = save.brain_model.strip()
     if save.slovak is not None:
@@ -205,9 +239,22 @@ def _check_claude(base: str, key: str) -> bool | None:
 def run_key_test(test: ConnectionTest, values: dict[str, str] | None = None) -> dict:
     """True/False/None from the provider, as words the page can show."""
     provider = test.provider.strip().lower()
+    v = first_run.read_keys() if values is None else values
+    if provider == "atlascloud":
+        key = (
+            test.api_key.strip()
+            if test.api_key is not None
+            else v.get(ATLAS_KEY_NAME, "")
+        )
+        if not key:
+            return {"ok": False, "detail": "No API key to test"}
+        model = (test.model or "").strip() or ATLAS_MODEL
+        ok = first_run.check_key(
+            ATLAS_BASE, key, model.removeprefix("atlascloud/") or ATLAS_MODEL_FACING
+        )
+        return {"ok": ok, "detail": _verdict_words(ok)}
     if provider not in PROVIDERS:
         return {"ok": None, "detail": f"Unknown provider '{test.provider}'"}
-    v = first_run.read_keys() if values is None else values
     base, key_name, _default = PROVIDERS[provider]
     if provider == "custom":
         base = v.get("ULTRON_API_BASE", "")
@@ -222,12 +269,15 @@ def run_key_test(test: ConnectionTest, values: dict[str, str] | None = None) -> 
         if provider == "claude"
         else first_run.check_key(base, key, model)
     )
-    detail = {
+    return {"ok": ok, "detail": _verdict_words(ok)}
+
+
+def _verdict_words(ok: bool | None) -> str:
+    return {
         True: "The key works",
         False: "The service refused this key",
         None: "Couldn't check the key (no internet, or the service didn't say)",
     }[ok]
-    return {"ok": ok, "detail": detail}
 
 
 @router.post("/v1/settings/connection/test")
