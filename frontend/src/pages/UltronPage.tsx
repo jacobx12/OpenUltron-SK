@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { setUiLang, tr } from '../lib/ui';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
+import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, LOOK_SAID_SK, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { drawSphere, fire, makeMesh } from '../lib/neuralSphere';
@@ -303,8 +303,10 @@ export function UltronPage() {
   const voiceSetupSeen = useRef(-1); // -1: not polled yet
   // Vision mode: the webcam fills the screen and each question carries one frame.
   const [vision, setVision] = useState(false);
-  // There is only one Pilot: the by-sight Pilot PC below. The classic
-  // Pilot's HUD entry is gone (its server module sleeps in the repo).
+  // There is only one Pilot: the classic Pilot mode. Ultron drives the PC
+  // through the brain's tools; the server owns it, so this only mirrors
+  // and switches it. (The by-sight PC pilot was removed from the interface
+  // in 1.3.0 — its server module sleeps in the repo, nothing starts it.)
   // On a phone, Pilot works in other apps (lib/pilot.ts). It asks for support at every switch-on.
   const [flying, setFlying] = useState(false);
   const flyingRef = useRef(flying);
@@ -312,37 +314,14 @@ export function UltronPage() {
   const [pilotCard, setPilotCard] = useState<'old' | 'off' | 'ready' | null>(null);
   useEffect(() => (pilotCard === 'off' ? whenPilotReady(() => setPilotCard('ready')) : undefined), [pilotCard]);
   const tapPilot = () => (flyingRef.current ? setFlying(false) : void pilotState().then(setPilotCard));
-  // Pilot PC: Ultron sees the whole screen and drives by sight; the server owns it.
-  const [pilotPc, setPilotPc] = useState('');
-  // The server's Pilot status words, as whole-interface strings: with
-  // Slovak on, the pill shows them in Slovak like everything else.
-  const pilotStatusLabel = (s: string): string => {
-    const key = (
-      {
-        ready: 'Pilot ready',
-        thinking: 'Pilot thinking',
-        teaching: 'Pilot teaching',
-        show: 'Pilot showing',
-        'step limit': 'Pilot step limit',
-        error: 'Pilot error',
-        click: 'Pilot clicking',
-        double: 'Pilot clicking',
-        right: 'Pilot clicking',
-        drag: 'Pilot dragging',
-        type: 'Pilot typing',
-        press: 'Pilot pressing keys',
-        scroll: 'Pilot scrolling',
-        wait: 'Pilot waiting',
-      } as Record<string, string>
-    )[s];
-    return key ? tr(key) : s.slice(0, 28);
-  };
-  const togglePilotPc = () =>
-    fetch(`${hub()}/v1/ultron/pilot-pc?on=${!pilotPc}`, { method: tr("POST"), headers: authHeaders() })
+  // Pilot mode: Ultron drives the PC; the server owns it, so this only mirrors and switches it.
+  const [pilot, setPilot] = useState('');
+  const togglePilot = () =>
+    fetch(`${hub()}/v1/ultron/pilot?on=${!pilot}`, { method: tr("POST"), headers: authHeaders() })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => {
         if (!d) return;
-        setPilotPc(d.on ? 'ready' : '');
+        setPilot(d.on ? 'ready' : '');
         void announce(d.say);
       })
       .catch(() => undefined);
@@ -532,6 +511,9 @@ export function UltronPage() {
   // Live machine + brain stats for the System card; CPU history drives its sparkline.
   type Stats = {
     cpu: number; ram_used: number; ram_total: number; model: string; reply_ms: number; uptime_s: number;
+    /** Which brain in the chain answered last (1.3.0), e.g. "OpenRouter ·
+     * Super VL" — empty until the first answer. */
+    brain?: string;
     gpu?: { name: string; util: number; vram_used: number; vram_total: number };
     test?: { state: string; done: number; total: number; section: string; at: number; end?: number; took?: number;
       checks?: { name: string; ok: boolean; section: string }[] } | null;
@@ -1392,7 +1374,7 @@ export function UltronPage() {
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
-          setPilotPc(d?.pilot_pc_on ? d.pilot_pc_status || 'ready' : '');
+          setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
           // "learn my voice" said to the desktop app: open the voice setup here
           const at = d?.voice_setup_at ?? 0;
           if (voiceSetupSeen.current >= 0 && at > voiceSetupSeen.current) setTour(VOICE);
@@ -2076,13 +2058,13 @@ export function UltronPage() {
               </button>
             </Tip>
             {!onPhone() && (
-              <Tip text={tr("Pilot: Ultron sees your whole screen and clicks by sight. It stops at login and CAPTCHA screens and never types passwords. Esc twice stops it.")}>
+              <Tip text="Pilot mode: tell Ultron what to do and it drives your mouse and keyboard. Esc twice stops it.">
                 <button
-                  className={`jv-vis-pill ${pilotPc ? 'jv-on' : ''}`}
-                  onClick={togglePilotPc}
-                  aria-pressed={!!pilotPc}
+                  className={`jv-vis-pill ${pilot ? 'jv-on' : ''}`}
+                  onClick={togglePilot}
+                  aria-pressed={!!pilot}
                 >
-                  <Eye size={16} aria-hidden /> {pilotPc ? `${tr("Pilot")} · ${pilotStatusLabel(pilotPc)}` : tr("Pilot")}
+                  <Crosshair size={16} aria-hidden /> {pilot ? `Pilot · ${pilot.slice(0, 28)}` : tr("Pilot mode")}
                 </button>
               </Tip>
             )}
@@ -2130,6 +2112,7 @@ export function UltronPage() {
             </dd>
             <dt>{tr("Model")}</dt>
             <dd title={stats?.model}>{stats?.model ? stats.model.split('/').pop() : settings.model === 'ultron-free' ? tr("Cloud · auto-fallback") : tr("Local only")}</dd>
+            {stats?.brain && <><dt>{tr("Brain")}</dt><dd>{stats.brain}</dd></>}
             {stats?.gpu && <><dt>{tr("Graphics")}</dt><dd>{stats.gpu.name}</dd></>}
             <dt>{tr("Speed")}</dt>
             <dd>{!stats ? 'connecting…' : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : tr("no reply yet")}</dd>

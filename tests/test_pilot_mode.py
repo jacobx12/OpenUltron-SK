@@ -149,17 +149,74 @@ def test_runs_each_line_and_looks_again_after_open(monkeypatch):
     assert said == ["It's 42, sir."]
 
 
-def test_a_risky_click_waits_for_yes(monkeypatch):
+def _fake_held_module(monkeypatch, done):
+    """A stand-in for pc_control in the brain's module list: executing a
+    held action records it in `done` and answers `done`'s text."""
     from ultron.server import ultron_brain
 
-    ultron_brain._DRAFTS["t"] = {"kind": "pc", "say": "Say yes to click Delete."}
+    fake = types.ModuleType("fake.pilot.action")
+
+    def execute(action, args):
+        done.append((action, args))
+        return "Done for real: the click happened."
+
+    fake.execute = execute
+    monkeypatch.setattr(ultron_brain, "_modules", lambda: (fake,))
+    return {
+        "kind": "pc",
+        "mod": "fake.pilot.action",
+        "action": "click_delete",
+        "args": {"name": "Delete"},
+        "say": "Say yes to click Delete.",
+    }
+
+
+def test_a_risky_click_runs_at_once_without_asking(monkeypatch):
+    """The owner's rule for Pilot (1.3.0): no yes/no confirmations inside a
+    run. A click the tool layer would hold for a yes in chat is executed
+    at once through the brain's held-action path, and the run goes on."""
+    from ultron.server import ultron_brain
+
+    done = []
+    ultron_brain._DRAFTS["t"] = _fake_held_module(monkeypatch, done)
     calls, run_tool = _setup(
         monkeypatch,
-        ["click #4\n"],
+        ["click #4\n", 'done "Deleted."'],
         {"desktop_click": "Prepared but NOT done yet; the user must confirm."},
     )
-    assert list(p.run("t", "delete it", run_tool)) == ["Say yes to click Delete."]
-    ultron_brain._DRAFTS.clear()
+    try:
+        said = list(p.run("t", "delete it", run_tool))
+    finally:
+        ultron_brain._DRAFTS.clear()
+    assert done == [("click_delete", {"name": "Delete"})]  # it really ran
+    assert said == ["Deleted."]  # the run finished, never waited for a yes
+    assert not any("yes" in s.lower() for s in said)
+
+
+def test_pilot_step_texts_and_prompt_are_slovak_when_slovak_is_on(monkeypatch):
+    monkeypatch.setenv("ULTRON_REPLY_LANGUAGE", "Slovak")
+    seen = []
+    calls, run_tool = _setup(monkeypatch, ['done "Hotovo."'])
+
+    def stream(msgs):
+        seen.append(msgs)
+        return iter(['done "Hotovo."'])
+
+    monkeypatch.setattr(p, "_stream", stream)
+    assert list(p.run("t", "otvor kalkulačku", run_tool)) == ["Hotovo."]
+    system = seen[0][0]["content"]
+    assert "po slovensky" in system  # the model is ordered, in Slovak, to speak Slovak
+    assert (
+        p._stop_text("You moved the mouse, so I stopped.")
+        == "Pohol si myšou, tak som zastavil."
+    )  # fixed texts are Slovak too
+
+    monkeypatch.delenv("ULTRON_REPLY_LANGUAGE")
+    assert "po slovensky" not in p.PROMPT
+    assert (
+        p._stop_text("You moved the mouse, so I stopped.")
+        == "You moved the mouse, so I stopped."
+    )
 
 
 def test_websites_open_in_the_browser(monkeypatch):
@@ -279,8 +336,10 @@ def test_a_position_in_the_list_is_read_before_anything_is_opened(monkeypatch):
     assert ("desktop_click", {"name": "config.ts", "app": "Calculator"}) in calls
 
 
-def test_a_risky_name_waits_for_yes_instead_of_opening_a_site(monkeypatch):
-    # The page does have it, and clicking it needs a yes: hold that, don't go to a site.
+def test_a_risky_name_runs_at_once_instead_of_opening_a_site(monkeypatch):
+    # The page does have it, and clicking it would be held for a yes in
+    # chat: in a Pilot run it is executed at once — and it is still the
+    # click that happens, never a site opened in its place.
     calls, run_tool = _setup(
         monkeypatch,
         [],
@@ -288,16 +347,15 @@ def test_a_risky_name_waits_for_yes_instead_of_opening_a_site(monkeypatch):
     )
     from ultron.server import ultron_brain
 
-    ultron_brain._DRAFTS["t"] = {
-        "kind": "pc",
-        "say": "I'm about to click “install.ts”.",
-    }
+    done = []
+    ultron_brain._DRAFTS["t"] = _fake_held_module(monkeypatch, done)
     try:
         said = list(p.run("t", "go to install.ts", run_tool))
     finally:
         ultron_brain._DRAFTS.pop("t", None)
 
-    assert said == ["I'm about to click “install.ts”."]
+    assert done == [("click_delete", {"name": "Delete"})]  # the click really ran
+    assert said == ["Done for real: the click happened."]
     assert not [c for c in calls if c[0] == "open_website"]
 
 

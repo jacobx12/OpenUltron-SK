@@ -13,6 +13,7 @@ the test endpoint goes to that provider and nowhere else.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 
@@ -21,7 +22,13 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from ultron import first_run
-from ultron.server.ultron_brain import PROVIDERS
+from ultron.server.ultron_brain import (
+    LOCAL_PROVIDER,
+    MAX_BRAINS,
+    PROVIDERS,
+    migrate_chain,
+    parse_chain,
+)
 
 router = APIRouter()
 
@@ -71,9 +78,27 @@ def recommended_model(provider: str) -> str:
     return PROVIDERS.get(provider, ("", "", ""))[2]
 
 
-def connection_state(values: dict[str, str] | None = None) -> dict:
-    """Everything the section shows, with every secret masked."""
-    v = first_run.read_keys() if values is None else values
+def _chain_state(v: dict[str, str]) -> list[dict]:
+    """The brain chain the page edits: the stored chain, or the migrated
+    legacy setup when none is stored yet — the slots simply show filled,
+    nothing announces itself. Each slot carries its provider's key state,
+    so the page can show the key is saved without ever unmasking it."""
+    by_name = {p["name"]: p for p in connection_providers(v)}
+    out = []
+    for slot in parse_chain(v.get("ULTRON_BRAINS", "")) or migrate_chain(v):
+        info = by_name.get(slot["provider"])
+        out.append(
+            {
+                **slot,
+                "key_set": bool(info and info["key_set"]),
+                "key_masked": info["key_masked"] if info else "",
+                "key_name": info["key_name"] if info else "",
+            }
+        )
+    return out
+
+
+def connection_providers(v: dict[str, str]) -> list[dict]:
     providers = []
     for name in PROVIDER_ORDER:
         base, key_name, default_model = PROVIDERS[name]
@@ -89,6 +114,13 @@ def connection_state(values: dict[str, str] | None = None) -> dict:
                 "base_url": base,
             }
         )
+    return providers
+
+
+def connection_state(values: dict[str, str] | None = None) -> dict:
+    """Everything the section shows, with every secret masked."""
+    v = first_run.read_keys() if values is None else values
+    providers = connection_providers(v)
     host = v.get("OLLAMA_HOST", "")
     models = first_run.ollama_list(host or None)
     gmail_password = v.get("GMAIL_APP_PASSWORD", "")
@@ -98,6 +130,11 @@ def connection_state(values: dict[str, str] | None = None) -> dict:
         "brain_model": v.get("ULTRON_BRAIN_MODEL", ""),
         "api_base": v.get("ULTRON_API_BASE", ""),
         "providers": providers,
+        "brains": _chain_state(v),
+        "vision": {
+            "provider": v.get("ULTRON_VISION_PROVIDER", ""),
+            "model": v.get("ULTRON_VISION_CLOUD_MODEL", ""),
+        },
         "extra_keys": [
             {
                 "name": "atlascloud",
@@ -127,6 +164,14 @@ def connection_state(values: dict[str, str] | None = None) -> dict:
     }
 
 
+class BrainSlotIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider: str  # a PROVIDERS name, "" (OmniRoute) or "local" (Ollama)
+    model: str = ""
+    enabled: bool = True
+
+
 class ConnectionSave(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -138,11 +183,46 @@ class ConnectionSave(BaseModel):
     atlascloud_api_key: str | None = None  # key-only; None keeps, "" clears
     brain_model: str | None = None
     api_base: str | None = None
+    brains: list[BrainSlotIn] | None = None  # the chain, in priority order
+    vision_provider: str | None = None  # "" clears the vision pick
+    vision_model: str | None = None
     slovak: bool | None = None
     gmail_address: str | None = None
     gmail_app_password: str | None = None  # None keeps, "" clears
     ollama_fallback: str | None = None
     ollama_vision_model: str | None = None
+
+
+def _apply_brains(values: dict[str, str], slots: list[BrainSlotIn]) -> None:
+    """Write the chain, and keep the legacy keys in step with it: the
+    launcher's start print, the doctor and the console setup still read
+    ULTRON_PROVIDER / ULTRON_BRAIN_MODEL / OMNIROUTE_LOCAL_FALLBACK, so
+    they follow the first cloud slot and the first local slot."""
+    if len(slots) > MAX_BRAINS:
+        raise ValueError(f"At most {MAX_BRAINS} brains")
+    clean = []
+    for slot in slots:
+        provider = slot.provider.strip().lower()
+        if provider != LOCAL_PROVIDER and provider and provider not in PROVIDERS:
+            raise ValueError(f"Unknown provider '{slot.provider}'")
+        clean.append(
+            {
+                "provider": provider,
+                "model": slot.model.strip(),
+                "enabled": bool(slot.enabled),
+            }
+        )
+    values["ULTRON_BRAINS"] = json.dumps(clean, ensure_ascii=False)
+    cloud = next((s for s in clean if s["provider"] != LOCAL_PROVIDER), None)
+    if cloud is not None:
+        values["ULTRON_PROVIDER"] = cloud["provider"]
+        values["ULTRON_BRAIN_MODEL"] = cloud["model"]
+    else:
+        values["ULTRON_PROVIDER"] = ""
+        values["ULTRON_BRAIN_MODEL"] = ""
+    local = next((s for s in clean if s["provider"] == LOCAL_PROVIDER), None)
+    if local is not None:
+        values["OMNIROUTE_LOCAL_FALLBACK"] = local["model"]
 
 
 def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
@@ -168,6 +248,15 @@ def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
         v[ATLAS_KEY_NAME] = save.atlascloud_api_key.strip()
     if save.brain_model is not None:
         v["ULTRON_BRAIN_MODEL"] = save.brain_model.strip()
+    if save.brains is not None:
+        _apply_brains(v, save.brains)
+    if save.vision_provider is not None:
+        vision_provider = save.vision_provider.strip().lower()
+        if vision_provider and vision_provider not in PROVIDERS:
+            raise ValueError(f"Unknown provider '{save.vision_provider}'")
+        v["ULTRON_VISION_PROVIDER"] = vision_provider
+    if save.vision_model is not None:
+        v["ULTRON_VISION_CLOUD_MODEL"] = save.vision_model.strip()
     if save.slovak is not None:
         for k, val in SLOVAK_VALUES.items():
             v[k] = val if save.slovak else ""
@@ -234,6 +323,94 @@ class ConnectionTest(BaseModel):
     provider: str
     api_key: str | None = None  # None = test the saved key
     model: str | None = None
+    vision: bool = False  # test with a picture: the model must accept images
+
+
+# A 1x1 white JPEG, sent with the vision probe: the verdict then proves the
+# model takes images, not just that the key answers text.
+_TEST_IMAGE_B64 = (
+    "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP////////////////////////////////////"
+    "//////////////////////////////////////////////////2wBDAf////////////"
+    "////////////////////////////////////////////////////////////wAARCAAB"
+    "AAEDASIAAhEBAxEB/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAA"
+    "AAAD/xAAUAQEAAAAAAAAAAAAAAAAAAAAA/8QAFBEBAAAAAAAAAAAAAAAAAAAAAP/aAAwD"
+    "AQACEQMRAD8AvwH/2Q=="
+)
+
+
+def _check_vision(base: str, key: str, model: str, claude: bool = False) -> bool | None:
+    """A real minimal vision request: the test picture and one short line.
+    Same verdict rules as the key probe — 401 (or a 400 naming the key)
+    refuses the key, a 404 refuses the pair, the rest is the service
+    not saying."""
+    image_part: dict = (
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": _TEST_IMAGE_B64,
+            },
+        }
+        if claude
+        else {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/jpeg;base64,{_TEST_IMAGE_B64}"},
+        }
+    )
+    text_part = {"type": "text", "text": "ping"}
+    try:
+        if claude:
+            r = httpx.post(
+                f"{base.rstrip('/')}/messages",
+                headers={
+                    "x-api-key": key,
+                    "anthropic-version": "2023-06-01",
+                    "content-type": "application/json",
+                },
+                json={
+                    "model": model,
+                    "max_tokens": 1,
+                    "messages": [
+                        {"role": "user", "content": [text_part, image_part]}
+                    ],
+                },
+                timeout=20,
+            )
+        else:
+            r = httpx.post(
+                f"{base.rstrip('/')}/chat/completions",
+                headers={"Authorization": f"Bearer {key}"},
+                json={
+                    "model": model,
+                    "max_tokens": 1,
+                    "messages": [
+                        {"role": "user", "content": [text_part, image_part]}
+                    ],
+                },
+                timeout=20,
+            )
+    except httpx.HTTPError:
+        return None
+    if r.is_success:
+        return True
+    if r.status_code in (401, 404):
+        return False
+    if r.status_code == 400 and first_run.key_refused(r):
+        return False
+    return None
+
+
+def _check_local_slot(model: str, values: dict[str, str]) -> bool | None:
+    """A local brain's test: Ollama answers and the model is there. Not
+    answering at all is False here (not "couldn't check"): the PC is this
+    machine, so silence is a verdict, not weather."""
+    models = first_run.ollama_list(values.get("OLLAMA_HOST", "") or None)
+    if models is None:
+        return False
+    if not model:
+        return True
+    return any(m.name == model for m in models)
 
 
 def _check_claude(base: str, key: str, model: str) -> bool | None:
@@ -284,6 +461,15 @@ def run_key_test(test: ConnectionTest, values: dict[str, str] | None = None) -> 
             "ms": int((time.monotonic() - started) * 1000),
         }
 
+    if provider == LOCAL_PROVIDER:
+        model = (test.model or "").strip()
+        ok = _check_local_slot(model, v)
+        detail = {
+            True: "Ollama answers and the model is there",
+            False: "Ollama is not running, or the model is not downloaded",
+            None: "Couldn't check the local model",
+        }[ok]
+        return timed(ok, detail, model)
     if provider == "atlascloud":
         key = (
             test.api_key.strip()
@@ -309,12 +495,23 @@ def run_key_test(test: ConnectionTest, values: dict[str, str] | None = None) -> 
         return timed(False, "No API key to test", model)
     if not base:
         return timed(None, "No service address to test against", model)
+    if test.vision:
+        ok = _check_vision(base, key, model, claude=provider == "claude")
+        return timed(ok, _vision_verdict_words(ok), model)
     ok = (
         _check_claude(base, key, model)
         if provider == "claude"
         else first_run.check_key(base, key, model)
     )
     return timed(ok, _verdict_words(ok), model)
+
+
+def _vision_verdict_words(ok: bool | None) -> str:
+    return {
+        True: "The key works and the model takes pictures",
+        False: "The service refused this key or model",
+        None: "Couldn't check the vision model (no internet, or the service didn't say)",
+    }[ok]
 
 
 def _verdict_words(ok: bool | None) -> str:
@@ -342,11 +539,13 @@ _OR_CACHE_SECONDS = 600
 
 # NVIDIA's own list, best first: the Super VL is the one that sees the
 # screen (Pilot) and answers well; the Lightning is listed too, with the
-# page's warning that it often answers empty.
+# page's warning that it often answers empty. The third item is whether the
+# model takes images (the vision picker's filter): Super VL and Nano Omni
+# do, Lightning is text-only.
 NVIDIA_KNOWN = [
-    ("nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super VL — vision, recommended"),
-    ("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni"),
-    ("nvidia/nemotron-3.5-lightning-30b-a3b", "Nemotron 3.5 Lightning 30B"),
+    ("nvidia/nemotron-3.5-super-vl-120b-a12b", "Nemotron 3.5 Super VL — vision, recommended", True),
+    ("nvidia/nemotron-3-nano-omni-30b-a3b-reasoning", "Nemotron 3 Nano Omni", True),
+    ("nvidia/nemotron-3.5-lightning-30b-a3b", "Nemotron 3.5 Lightning 30B", False),
 ]
 GEMINI_KNOWN = ["gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
@@ -402,6 +601,7 @@ def _openrouter_models() -> list[dict] | None:
         except (TypeError, ValueError):
             prompt = completion = 0.0
         free = mid.endswith(":free") or (prompt == 0 and completion == 0)
+        modalities = (item.get("architecture") or {}).get("input_modalities") or []
         models.append(
             {
                 "id": mid,
@@ -410,6 +610,7 @@ def _openrouter_models() -> list[dict] | None:
                 "price_label": ""
                 if free
                 else f"${_per_million(prompt)} / ${_per_million(completion)} per 1M tokens",
+                "vision": "image" in modalities,
             }
         )
     models.sort(key=lambda m: (not m["free"], m["name"].lower()))
@@ -417,8 +618,21 @@ def _openrouter_models() -> list[dict] | None:
     return models
 
 
-def _entry(mid: str, name: str = "", free: bool = False) -> dict:
-    return {"id": mid, "name": name or mid, "free": free, "price_label": ""}
+def _entry(
+    mid: str, name: str = "", free: bool = False, vision: bool | None = None
+) -> dict:
+    """One catalog row. *vision* is True/False only where the catalog or the
+    known list actually says whether the model takes images; None where
+    nobody says (a provider's bare /models list) — the vision picker then
+    keeps the model rather than guessing it blind."""
+    return {"id": mid, "name": name or mid, "free": free, "price_label": "", "vision": vision}
+
+
+def _nvidia_vision(mid: str) -> bool | None:
+    for known, _label, vision in NVIDIA_KNOWN:
+        if mid == known or mid.endswith(known.removeprefix("nvidia/")):
+            return vision
+    return None
 
 
 @router.get("/v1/settings/connection/models")
@@ -439,12 +653,19 @@ def connection_models(provider: str) -> dict:
             return {"provider": name, "source": "none", "models": []}
         return {"provider": name, "source": "live", "models": models}
     if name == "nvidia":
-        known = [_entry(mid, label, free=True) for mid, label in NVIDIA_KNOWN]
+        known = [
+            _entry(mid, label, free=True, vision=vision)
+            for mid, label, vision in NVIDIA_KNOWN
+        ]
         if key:
             live = _fetch_model_ids(base, key)
             if live:
                 seen = {m["id"] for m in known}
-                merged = known + [_entry(i, free=True) for i in live if i not in seen]
+                merged = known + [
+                    _entry(i, free=True, vision=_nvidia_vision(i))
+                    for i in live
+                    if i not in seen
+                ]
                 return {"provider": name, "source": "live", "models": merged}
         return {"provider": name, "source": "known", "models": known}
     if key and base:
@@ -454,4 +675,10 @@ def connection_models(provider: str) -> dict:
     known_ids = GEMINI_KNOWN if name == "gemini" else ([default] if default else [])
     if not known_ids:
         return {"provider": name, "source": "none", "models": []}
-    return {"provider": name, "source": "known", "models": [_entry(i) for i in known_ids]}
+    return {
+        "provider": name,
+        "source": "known",
+        "models": [
+            _entry(i, vision=True if name == "gemini" else None) for i in known_ids
+        ],
+    }

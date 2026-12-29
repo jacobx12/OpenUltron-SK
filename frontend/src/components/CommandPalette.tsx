@@ -7,10 +7,12 @@ import {
   deleteModel,
   fetchModels,
   preloadModel,
+  getConnectionModels,
   getConnectionSettings,
   saveConnectionSettings,
   testConnectionKey,
   fetchOpenRouterCatalog,
+  type ConnectionModel,
   type ConnectionSettings,
   type OpenRouterPrice,
 } from '../lib/api';
@@ -18,6 +20,13 @@ import {
   CONNECTION_BY_ENV_KEY,
   providerFacingModelId,
 } from '../lib/cloudModels';
+import {
+  ATLAS_PROVIDER,
+  PROVIDER_GROUP_LABELS,
+  buildProviderGroups,
+  isBrainPick,
+  pickBrain,
+} from '../lib/providerModels';
 import { ModelPriceTag } from './ModelPriceTag';
 
 /** Popular models that users can download from the catalogue. */
@@ -110,6 +119,9 @@ export function CommandPalette() {
   // (cloud-keys.env). The Settings section and Nastavenie.cmd read and
   // write the same file, so a key saved here is the key everywhere.
   const [connState, setConnState] = useState<ConnectionSettings | null>(null);
+  // The connection catalogs per provider (1.3.0): the Installed list shows
+  // every provider's models, not only the runtime's own list.
+  const [catalogs, setCatalogs] = useState<Record<string, ConnectionModel[]>>({});
   const [keyChecks, setKeyChecks] = useState<
     Record<string, { state: 'testing' | 'online' | 'refused' | 'unknown'; detail: string }>
   >({});
@@ -163,6 +175,28 @@ export function CommandPalette() {
   useEffect(() => {
     void refreshConnection();
   }, [refreshConnection]);
+
+  useEffect(() => {
+    if (!connState) return;
+    let cancelled = false;
+    for (const p of connState.providers) {
+      if (catalogs[p.name] !== undefined) continue;
+      getConnectionModels(p.name)
+        .then((c) => {
+          if (!cancelled) {
+            setCatalogs((prev) => ({ ...prev, [p.name]: c.models }));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setCatalogs((prev) => ({ ...prev, [p.name]: [] }));
+          }
+        });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [connState, catalogs]);
 
   useEffect(() => {
     // Real prices for the tags; if the catalog can't be read, models
@@ -346,6 +380,51 @@ export function CommandPalette() {
     if (draft.trim()) void handleSaveKey(provider, draft);
   };
 
+  /** A pick in the all-providers Installed list: the model becomes the
+   * brain through the connection settings — slot 1 of the brain chain,
+   * saved live like every Settings change (the previous first brain is
+   * demoted, not deleted). Atlas Cloud has no brain provider there, so
+   * its pick keeps the palette's own model selection, as before. */
+  const handlePickBrain = async (provider: string, modelId: string) => {
+    if (provider === ATLAS_PROVIDER) {
+      void handleSelect(modelId);
+      return;
+    }
+    if (!connState) return;
+    setPullError(null);
+    try {
+      const brains = pickBrain(
+        connState.brains.map((b) => ({
+          provider: b.provider,
+          model: b.model,
+          enabled: b.enabled,
+        })),
+        provider,
+        modelId,
+      );
+      await saveConnectionSettings({ brains });
+      await refreshConnection();
+      setDefaultNote(
+        `${tr('Default brain')}: ${PROVIDER_GROUP_LABELS[provider] ?? provider} · ${modelId}`,
+      );
+    } catch (e: any) {
+      setPullError(e?.message || 'Failed to set the default');
+    }
+  };
+
+  const atlasModels: ConnectionModel[] = (
+    CLOUD_PROVIDERS.find((p) => p.envKey === 'ATLASCLOUD_API_KEY')?.models ?? []
+  ).map((m) => ({
+    id: m.id,
+    name: m.desc,
+    free: false,
+    price_label: '',
+    vision: null,
+  }));
+  const providerGroups = connState
+    ? buildProviderGroups(connState, catalogs, atlasModels, query)
+    : [];
+
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Escape') {
       setCommandPaletteOpen(false);
@@ -449,9 +528,15 @@ export function CommandPalette() {
         {/* Results */}
         <div className="max-h-[400px] overflow-y-auto py-2">
           {tab === 'installed' ? (
-            filtered.length === 0 ? (
+            <>
+            {defaultNote && (
+              <div className="px-4 py-1.5 text-[11px] flex items-center gap-1.5" style={{ color: 'var(--color-success)' }}>
+                <Check size={12} /> {defaultNote}
+              </div>
+            )}
+            {filtered.length === 0 && !providerGroups.some((g) => g.models.length > 0) ? (
               <div className="px-4 py-6 text-center text-sm" style={{ color: 'var(--color-text-tertiary)' }}>
-                {models.length === 0
+                {models.length === 0 && providerGroups.length === 0
                   ? tr("No models available — switch to \"Download\" to get started")
                   : tr("No matching models")}
               </div>
@@ -504,7 +589,99 @@ export function CommandPalette() {
                   </div>
                 );
               })
-            )
+            )}
+            {providerGroups.map((g) => (
+              <div key={g.provider}>
+                <div
+                  className="flex items-center gap-2 px-4 pt-3 pb-1"
+                  style={{ borderTop: '1px solid var(--color-border-subtle)' }}
+                >
+                  {g.provider === 'local' ? (
+                    <Cpu size={13} style={{ color: 'var(--color-text-tertiary)' }} />
+                  ) : (
+                    <Cloud size={13} style={{ color: 'var(--color-text-tertiary)' }} />
+                  )}
+                  <span
+                    className="text-[11px] font-medium"
+                    style={{
+                      color: g.keySet
+                        ? 'var(--color-text)'
+                        : 'var(--color-text-tertiary)',
+                    }}
+                  >
+                    {g.label}
+                  </span>
+                  {!g.keySet && (
+                    <span
+                      className="text-[10px]"
+                      style={{ color: 'var(--color-warning, #d97706)' }}
+                    >
+                      {tr("Missing key")} · {tr("Add it in Settings (AI and connection)")}
+                    </span>
+                  )}
+                </div>
+                {g.models.map((m) => {
+                  const active = connState
+                    ? isBrainPick(connState, g.provider, m.id)
+                    : false;
+                  return (
+                    <div
+                      key={m.id}
+                      className="flex items-center gap-3 w-full px-4 py-2"
+                      style={{ opacity: g.keySet ? 1 : 0.55 }}
+                    >
+                      <button
+                        onClick={() => void handlePickBrain(g.provider, m.id)}
+                        className="flex items-center gap-3 flex-1 min-w-0 text-left cursor-pointer"
+                        style={{ background: 'none', border: 'none', padding: 0 }}
+                      >
+                        <div className="flex-1 min-w-0">
+                          <div
+                            className="text-sm truncate"
+                            style={{
+                              color: active
+                                ? 'var(--color-accent)'
+                                : 'var(--color-text)',
+                              fontWeight: active ? 500 : 400,
+                            }}
+                          >
+                            {m.name && m.name !== m.id ? m.name : m.id}
+                          </div>
+                          {m.name && m.name !== m.id && (
+                            <div
+                              className="text-[10px] truncate"
+                              style={{ color: 'var(--color-text-tertiary)' }}
+                            >
+                              {m.id}
+                            </div>
+                          )}
+                        </div>
+                        <ModelPriceTag
+                          connectionProvider={g.provider}
+                          modelId={m.id}
+                          info={{
+                            free: m.free,
+                            priceLabel: m.price_label || null,
+                          }}
+                        />
+                        {active && (
+                          <span
+                            className="text-[9px] px-1.5 py-0.5 rounded-full shrink-0"
+                            style={{
+                              background: 'var(--color-accent-subtle)',
+                              color: 'var(--color-accent)',
+                            }}
+                          >
+                            {tr('Default brain')}
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+            </>
           ) : tab === 'catalogue' ? (
             <>
               {(filtered as typeof CATALOGUE_MODELS).map((model) => {

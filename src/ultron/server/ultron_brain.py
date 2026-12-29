@@ -124,9 +124,10 @@ def _accepts_reasoning_effort(url: str, headers: dict[str, str]) -> bool:
     return not headers or "integrate.api.nvidia.com" in url
 
 
-def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
-    """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
-    name = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+def _endpoint_for(name: str, model: str) -> tuple[str, dict[str, str], str]:
+    """(chat URL, headers, model) for the provider *name* ("" or an unknown
+    name is the OmniRoute route, as it always was)."""
+    name = (name or "").strip().lower()
     if name not in PROVIDERS:
         key = os.environ.get("OMNIROUTE_API_KEY", "").strip()
         headers = {"Authorization": f"Bearer {key}"} if key else {}
@@ -146,6 +147,21 @@ def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
     return f"{base}/chat/completions", {"Authorization": f"Bearer {key}"}, model
 
 
+def _endpoint(model: str) -> tuple[str, dict[str, str], str]:
+    """(chat URL, headers, model): OmniRoute, or the provider ULTRON_PROVIDER names."""
+    return _endpoint_for(os.environ.get("ULTRON_PROVIDER", ""), model)
+
+
+def _slot_endpoint(provider: str, model: str) -> tuple[str, dict[str, str], str]:
+    """The endpoint for one chain slot. A slot naming the provider
+    ULTRON_PROVIDER already names goes through _endpoint — the exact
+    pre-chain resolution — so there is one place that knows how the
+    configured provider is reached."""
+    if provider == os.environ.get("ULTRON_PROVIDER", ""):
+        return _endpoint(model)
+    return _endpoint_for(provider, model)
+
+
 LOCAL_URL = ollama_host()
 LOCAL_MODEL = os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "qwen3.5:2b")
 
@@ -155,6 +171,166 @@ def local_model() -> str:
     save changes OMNIROUTE_LOCAL_FALLBACK in the environment, and the next
     fallback must use the newly picked model without a restart."""
     return os.environ.get("OMNIROUTE_LOCAL_FALLBACK", "").strip() or LOCAL_MODEL
+
+
+# -- the brain chain (PC 1.3.0) ------------------------------------------------
+# One brain used to be the setup: a provider, a model, and the local Ollama
+# model hard-wired as its only backup. The chain replaces that: 1-5 brains in
+# priority order, each a provider + model (or a local Ollama slot), each
+# switchable off, stored as JSON in ULTRON_BRAINS in cloud-keys.env and read
+# live on every request, so a Settings save applies at once. A question tries
+# the switched-on brains in order; an error, a timeout or an empty answer
+# moves to the next one. Nothing is a hard-wired local fallback any more:
+# Ollama answers only when a local slot is in the chain and switched on.
+#
+# A setup that predates the chain has no ULTRON_BRAINS: the chain is then the
+# old setup read as slots (the provider first, the local fallback second),
+# which is exactly how it behaved before — nothing changes until the user
+# edits the list in Settings, and the first save writes the chain down.
+
+CHAIN_ENV = "ULTRON_BRAINS"
+LOCAL_PROVIDER = "local"  # a slot's provider name for the PC's own Ollama
+MAX_BRAINS = 5
+
+
+def parse_chain(raw: str) -> list[dict[str, Any]] | None:
+    """The stored chain, or None when there is none worth trusting (unset,
+    broken JSON, no usable slot). A slot: {"provider", "model", "enabled"};
+    the provider is a PROVIDERS name, "" (the OmniRoute route) or "local"."""
+    try:
+        got = json.loads(raw or "")
+    except (TypeError, ValueError):
+        return None
+    if not isinstance(got, list):
+        return None
+    slots: list[dict[str, Any]] = []
+    for item in got[:MAX_BRAINS]:
+        if not isinstance(item, dict):
+            continue
+        provider = str(item.get("provider", "")).strip().lower()
+        if provider != LOCAL_PROVIDER and provider and provider not in PROVIDERS:
+            continue
+        slots.append(
+            {
+                "provider": provider,
+                "model": str(item.get("model", "")).strip(),
+                "enabled": bool(item.get("enabled", True)),
+            }
+        )
+    return slots or None
+
+
+def migrate_chain(values: dict[str, str]) -> list[dict[str, Any]]:
+    """The pre-chain setup as slots: the configured provider first (or the
+    OmniRoute route when none was named), the local fallback second — the
+    order the brain always used, so an untouched setup behaves as before."""
+    provider = values.get("ULTRON_PROVIDER", "").strip().lower()
+    model = values.get("ULTRON_BRAIN_MODEL", "").strip()
+    if provider in PROVIDERS:
+        first = {
+            "provider": provider,
+            "model": model or PROVIDERS[provider][2],
+            "enabled": True,
+        }
+    else:
+        first = {"provider": "", "model": model or CLOUD_MODEL, "enabled": True}
+    local = values.get("OMNIROUTE_LOCAL_FALLBACK", "").strip() or LOCAL_MODEL
+    return [first, {"provider": LOCAL_PROVIDER, "model": local, "enabled": True}]
+
+
+def brain_chain(values: dict[str, str] | None = None) -> list[dict[str, Any]]:
+    """The chain in force, read live: the stored ULTRON_BRAINS when there is
+    one, else the migrated legacy setup. *values* lets the settings routes
+    ask about a keys dict instead of the environment."""
+    if values is not None:
+        return parse_chain(values.get(CHAIN_ENV, "")) or migrate_chain(values)
+    parsed = parse_chain(os.environ.get(CHAIN_ENV, ""))
+    if parsed is not None:
+        return parsed
+    return migrate_chain(
+        {
+            k: os.environ.get(k, "")
+            for k in ("ULTRON_PROVIDER", "ULTRON_BRAIN_MODEL", "OMNIROUTE_LOCAL_FALLBACK")
+        }
+    )
+
+
+def _enabled_brains() -> list[dict[str, Any]]:
+    return [s for s in brain_chain() if s["enabled"]]
+
+
+_PROVIDER_TITLES = {"nvidia": "NVIDIA", "openrouter": "OpenRouter"}
+
+
+def brain_label(slot: dict[str, Any]) -> str:
+    """A slot as the user reads it: "OpenRouter · Super VL", "Lokálne · qwen".
+    Model ids are long paths; the last part is the name anyone recognises."""
+    provider = slot["provider"]
+    if provider == LOCAL_PROVIDER:
+        return f"Lokálne · {slot['model'] or local_model()}"
+    title = _PROVIDER_TITLES.get(provider) or (
+        provider.capitalize() if provider else "OmniRoute"
+    )
+    model = slot["model"] or brain_model()
+    return f"{title} · {model.rstrip('/').split('/')[-1].removesuffix(':free')}"
+
+
+def _note_brain(slot: dict[str, Any], model: str, ms: int) -> None:
+    """Remember which brain answered, for the HUD's System card."""
+    _BRAIN.update(model=model, ms=ms, brain=brain_label(slot))
+
+
+class _EmptyAnswer(Exception):
+    """A brain answered with nothing at all: no text and no tool call. In a
+    chain that is a failure like any other — the next brain gets the turn.
+    (Its sibling _Verdict sits with _NoBrain further down the file.)"""
+
+
+def _no_brain_text(failures: list[Exception]) -> str:
+    """The honest end of a chain: a provider's verdict when one of the
+    brains produced one; else the last user-worded failure (a _NoBrain
+    carries words for the user — a local model's complaint is the story
+    when nothing upstream ever answered); else the plain statement that
+    no switched-on brain answered."""
+    for exc in failures:
+        if isinstance(exc, _Verdict):
+            return str(exc)
+    worded = [str(exc) for exc in failures if isinstance(exc, _NoBrain)]
+    omni = next(
+        (t for t in worded if t.startswith("OmniRoute, which connects me to an AI")),
+        "",
+    )
+    if omni:
+        # The pre-chain wording, kept: OmniRoute is down AND the offline
+        # model failed too — both facts in one message, the local failure
+        # spliced in where _why_no_brain used to put it.
+        local = next((t for t in worded if t != omni), "")
+        if local:
+            marker = "To pick an AI with a free key instead"
+            if marker in omni:
+                head, tail = omni.split(marker, 1)
+                return f"{head}{local} {marker}{tail}"
+            return f"{omni} {local}"
+    if worded:
+        return worded[-1]
+    if _reply_is_slovak():
+        return (
+            "Žiadny zo zapnutých mozgov teraz neodpovedal. Skús to o chvíľu "
+            "znova, alebo skontroluj mozgy v Nastaveniach (AI a pripojenie)."
+        )
+    return (
+        "None of the switched-on brains answered just now. Try again in a "
+        "moment, or check the brains in Settings (AI and connection)."
+    )
+
+
+def _brains_off_text() -> str:
+    if _reply_is_slovak():
+        return (
+            "Všetky mozgy sú vypnuté. Zapni aspoň jeden v Nastaveniach "
+            "(AI a pripojenie)."
+        )
+    return "All brains are switched off. Turn one on in Settings (AI and connection)."
 
 # The yes and no words come from the language packs (src/ultron/languages).
 _YES = re.compile(
@@ -620,10 +796,17 @@ _SEARCH_ENGINES = ("yandex", "yahoo", "google", "bing", "auto")
 
 
 def web_search(query: str) -> list[dict[str, str]]:
+    """Current web results for a query, or [] when no engine answered.
+    Never raises: a missing ddgs package or dead engines are a result
+    (nothing found), not a crash in the middle of a reply."""
     from concurrent.futures import ThreadPoolExecutor, as_completed
     from concurrent.futures import TimeoutError as Timeout
 
-    from ddgs import DDGS
+    try:
+        from ddgs import DDGS
+    except ImportError:
+        logger.warning("web search unavailable: the ddgs package is not installed")
+        return []
 
     query = str(query or "").strip()[:200]
     if not query:
@@ -650,6 +833,8 @@ def web_search(query: str) -> list[dict[str, str]]:
                 ]
     except Timeout:
         pass
+    except Exception:  # a broken engine set is "no results", not a crash
+        logger.warning("web search engines failed for %r", query, exc_info=True)
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
     return []
@@ -816,15 +1001,18 @@ def persona(text: str) -> str:
 
 
 # The model that answered last and how fast (first word), for the HUD's System card.
-_BRAIN: dict[str, Any] = {"model": "", "ms": 0}
+# "brain" is the answering chain slot as the user reads it ("OpenRouter · Super VL").
+_BRAIN: dict[str, Any] = {"model": "", "ms": 0, "brain": ""}
 _STARTED = time.time()
 # Skip repeated connect waits on a dead local OmniRoute port for a short window.
 _OMNIROUTE_DOWN_UNTIL = 0.0
 
 
-def _local_payload(messages: list[dict[str, Any]], *, stream: bool) -> dict[str, Any]:
+def _local_payload(
+    messages: list[dict[str, Any]], *, stream: bool, model: str | None = None
+) -> dict[str, Any]:
     return {
-        "model": local_model(),
+        "model": model or local_model(),
         "messages": [
             {"role": m["role"], "content": m.get("content") or ""}
             for m in messages
@@ -864,6 +1052,14 @@ class _NoLocalModel(_NoBrain):
     """Ollama is running, but LOCAL_MODEL was never pulled."""
 
 
+class _Verdict(_NoBrain):
+    """A _NoBrain whose words are the cloud route's own explanation: the
+    route was engaged — it answered with an error, or took too long — as
+    opposed to a route that was never reached at all. When a whole brain
+    chain has failed, that explanation is the story the user needs — it
+    names the fix — ahead of a later brain's plainer complaint."""
+
+
 # Which ear answered last, and why it changed. A mode that quietly moves — a dead key,
 # a refused gateway, a local model that was pulled yesterday and is gone today — is the
 # single hardest thing to see from a bug report, so the switch is written once, when it
@@ -888,39 +1084,38 @@ def _say_route(mode: str, why: str = "") -> None:
         logger.warning(text)
 
 
-def _local_too_slow() -> _NoBrain:
+def _local_too_slow(model: str | None = None) -> _NoBrain:
     """The first answer loads the model from disk: a slow PC can run out of time."""
     return _NoBrain(
-        f"My offline model ({local_model()}) took too long to answer. Try again in a "
+        f"My offline model ({model or local_model()}) took too long to answer. Try again in a "
         "moment."
     )
 
 
-def _local_off() -> _NoBrain:
+def _local_off(model: str | None = None) -> _NoBrain:
     return _NoBrain(
-        f"My offline model ({local_model()}) can't answer: Ollama isn't running."
+        f"My offline model ({model or local_model()}) can't answer: Ollama isn't running."
     )
 
 
-def _check_local(r: httpx.Response) -> None:
+def _check_local(r: httpx.Response, model: str | None = None) -> None:
     """raise_for_status, in words for the user: a missing model (Ollama's 404) says
     how to get it, and one too big for this PC says so."""
+    name = model or local_model()
     try:
         r.raise_for_status()
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code != 404:
             said = r.read().decode(errors="replace")
-            logger.warning("Ollama, %s: %s", local_model(), redact(said[:400]))
+            logger.warning("Ollama, %s: %s", name, redact(said[:400]))
             why = (
                 "it needs more memory than is free."
                 if "memory" in said
                 else f"Ollama gave error {exc.response.status_code}."
             )
-            raise _NoBrain(
-                f"My offline model ({local_model()}) can't answer: {why}"
-            ) from exc
+            raise _NoBrain(f"My offline model ({name}) can't answer: {why}") from exc
         raise _NoLocalModel(
-            f"My offline model isn't installed. Run: ollama pull {local_model()}"
+            f"My offline model isn't installed. Run: ollama pull {name}"
         ) from exc
 
 
@@ -1004,20 +1199,21 @@ def _slovak_retry_cloud(
         return message
 
 
-def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
+def _local(messages: list[dict[str, Any]], model: str | None = None) -> dict[str, Any]:
+    name = model or local_model()
     t = time.time()
     try:
         r = httpx.post(
             f"{LOCAL_URL}/api/chat",
-            json=_local_payload(messages, stream=False),
+            json=_local_payload(messages, stream=False, model=name),
             timeout=httpx.Timeout(120, connect=2.0),
         )
     except httpx.ReadTimeout as exc:
-        raise _local_too_slow() from exc
+        raise _local_too_slow(name) from exc
     except _UNREACHABLE as exc:
-        raise _local_off() from exc
-    _check_local(r)
-    _BRAIN.update(model=local_model(), ms=int((time.time() - t) * 1000))
+        raise _local_off(name) from exc
+    _check_local(r, name)
+    _BRAIN.update(model=name, ms=int((time.time() - t) * 1000))
     content = (r.json().get("message") or {}).get("content") or ""
     if _needs_slovak_retry(content):
         # The small local model ignored the Slovak instruction: ask it once
@@ -1031,10 +1227,10 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
         try:
             r2 = httpx.post(
                 f"{LOCAL_URL}/api/chat",
-                json=_local_payload(again, stream=False),
+                json=_local_payload(again, stream=False, model=name),
                 timeout=httpx.Timeout(120, connect=2.0),
             )
-            _check_local(r2)
+            _check_local(r2, name)
             retried = (r2.json().get("message") or {}).get("content") or ""
             if retried:
                 content = retried
@@ -1043,18 +1239,19 @@ def _local(messages: list[dict[str, Any]]) -> dict[str, Any]:
     return {"role": "assistant", "content": content}
 
 
-def _local_stream(messages: list[dict[str, Any]]):
+def _local_stream(messages: list[dict[str, Any]], model: str | None = None):
     """Stream tokens from Ollama's native /api/chat so speech starts fast."""
+    name = model or local_model()
     content, t = "", time.time()
     marked = False
     try:
         with httpx.stream(
             "POST",
             f"{LOCAL_URL}/api/chat",
-            json=_local_payload(messages, stream=True),
+            json=_local_payload(messages, stream=True, model=name),
             timeout=httpx.Timeout(120, connect=2.0, read=60),
         ) as r:
-            _check_local(r)
+            _check_local(r, name)
             for line in r.iter_lines():
                 if not line.strip():
                     continue
@@ -1066,7 +1263,7 @@ def _local_stream(messages: list[dict[str, Any]]):
                 if delta:
                     if not marked:
                         _BRAIN.update(
-                            model=local_model(), ms=int((time.time() - t) * 1000)
+                            model=name, ms=int((time.time() - t) * 1000)
                         )
                         marked = True
                     content += delta
@@ -1076,25 +1273,34 @@ def _local_stream(messages: list[dict[str, Any]]):
     except httpx.ReadTimeout as exc:
         if marked:  # part of the answer is out already
             raise
-        raise _local_too_slow() from exc
+        raise _local_too_slow(name) from exc
     except _NoBrain:
         raise
     except _UNREACHABLE as exc:
-        raise _local_off() from exc
+        raise _local_off(name) from exc
     if not marked:
-        _BRAIN.update(model=local_model(), ms=int((time.time() - t) * 1000))
+        _BRAIN.update(model=name, ms=int((time.time() - t) * 1000))
     return {"role": "assistant", "content": content}
 
 
-def _chat(
-    messages: list[dict[str, Any]], tools: bool, ask: str = CLOUD_MODEL
+def _cloud_attempt(
+    messages: list[dict[str, Any]],
+    tools: bool,
+    provider: str,
+    ask: str,
+    empty_ok: bool = False,
 ) -> dict[str, Any]:
-    """One non-streamed completion: cloud combo first, local model as backup."""
+    """One cloud brain's try: the request _chat always made, minus the local
+    fallback — in a chain, what answers next is the chain's decision, not
+    this function's. Raises on any failure; an empty answer is a failure
+    too, unless *empty_ok* (a caller that names its model takes what it
+    gets, as it always did)."""
     global _OMNIROUTE_DOWN_UNTIL
-    url, headers, model = _endpoint(ask)
+    url, headers, model = _slot_endpoint(provider, ask)
     if _skip_dead_omniroute(url, headers):
-        _say_route("local", "cloud refused a moment ago; not asking it again yet")
-        return _local(messages)
+        raise httpx.ConnectError(
+            "the cloud route refused a moment ago; not asking it again yet"
+        )
     body: dict[str, Any] = {
         "model": model,
         "messages": _signed(url, _unsigned(messages)),
@@ -1113,9 +1319,7 @@ def _chat(
         if not headers and url == f"{OMNIROUTE}/v1/chat/completions":
             _OMNIROUTE_DOWN_UNTIL = 0.0
         data = r.json()
-        _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
-        _say_route("cloud")
-        return _slovak_retry_cloud(url, headers, body, data["choices"][0]["message"])
+        message = data["choices"][0]["message"]
     except Exception as exc:
         if (
             not headers
@@ -1125,9 +1329,68 @@ def _chat(
             _OMNIROUTE_DOWN_UNTIL = time.monotonic() + 30.0
         if other := _spare_model(url, model, exc):
             logger.warning("%s failed (%s); asking %s", model, exc, other)
-            return _chat(messages, tools, other)
-        _say_route("local", f"cloud failed ({exc}); {local_model()} without tools")
-        return _local(messages)
+            return _cloud_attempt(messages, tools, provider, other, empty_ok)
+        raise
+    if not (message.get("tool_calls") or (message.get("content") or "").strip()):
+        if empty_ok:
+            return message
+        raise _EmptyAnswer(model)
+    _BRAIN.update(model=data.get("model", ""), ms=int((time.time() - t) * 1000))
+    _say_route("cloud")
+    return _slovak_retry_cloud(url, headers, body, message)
+
+
+def _chat(
+    messages: list[dict[str, Any]], tools: bool, ask: str = CLOUD_MODEL
+) -> dict[str, Any]:
+    """One non-streamed completion: the switched-on brains in chain order —
+    the first that answers (real text or a tool call) wins; an error, a
+    timeout or an empty answer moves to the next brain. An explicit *ask*
+    keeps its old single-shot meaning (that provider's route, that model,
+    the local model behind it), for the callers that name a model."""
+    if ask != CLOUD_MODEL:
+        provider = os.environ.get("ULTRON_PROVIDER", "").strip().lower()
+        try:
+            return _cloud_attempt(messages, tools, provider, ask, empty_ok=True)
+        except Exception:
+            return _local(messages)
+    slots = _enabled_brains()
+    if not slots:
+        raise _NoBrain(_brains_off_text())
+    failures: list[Exception] = []
+    for slot in slots:
+        try:
+            if slot["provider"] == LOCAL_PROVIDER:
+                t = time.time()
+                msg = _local(messages, slot["model"] or None)
+                if not (msg.get("content") or "").strip():
+                    raise _EmptyAnswer(slot["model"])
+                _note_brain(slot, slot["model"] or local_model(),
+                            int((time.time() - t) * 1000))
+                _say_route("local", f"brain chain: {brain_label(slot)}")
+                return msg
+            msg = _cloud_attempt(messages, tools, slot["provider"], slot["model"] or ask)
+            _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
+            return msg
+        except httpx.HTTPStatusError as exc:  # noqa: BLE001
+            # A provider that answered and refused: its verdict is the
+            # chain's story if every brain fails (see _no_brain_text).
+            try:
+                _, slot_headers, _ = _slot_endpoint(
+                    slot["provider"], slot["model"] or ask
+                )
+            except Exception:  # noqa: BLE001 - the verdict is a nicety, not the reply
+                slot_headers = {}
+            failures.append(_Verdict(_why_no_brain(exc, slot_headers, None)))
+            logger.warning(
+                "Brain %s failed (%s); trying the next one", brain_label(slot), exc
+            )
+        except Exception as exc:  # noqa: BLE001 - a failed brain is the chain's input
+            failures.append(exc)
+            logger.warning(
+                "Brain %s failed (%s); trying the next one", brain_label(slot), exc
+            )
+    raise _NoBrain(_no_brain_text(failures))
 
 
 # Gemini 3 answers 400 when a tool call comes back without the signature it was sent
@@ -1224,26 +1487,40 @@ def _why_no_brain(
     )
 
 
-def _chat_stream(  # -> Generator[str, None, dict]
+def _stream_route(  # -> Generator[str, None, dict]
     messages: list[dict[str, Any]],
-    own_browser: bool = True,
-    model: str | None = None,
-    effort: str | None = None,
-    waits: tuple[int, ...] = (1, 2),
-    local_down: bool = False,
-    spare: bool = False,
+    own_browser: bool,
+    model: str,
+    effort: str | None,
+    waits: tuple[int, ...],
+    local_down: bool,
+    spare: bool,
+    provider: str | None,
+    chain: bool,
+    chain_last: bool = True,
 ):
-    """Streamed completion with tools: yields text deltas, returns the full
-    message (content + tool_calls). The combo, then the local model, if it fails first.
-    A busy provider is asked again, after each of `waits` seconds, only when neither
-    answers: silence is worse than a backup model. `spare`: `model` is already the
-    provider's lighter one (SPARE_MODELS). No `model` means the brain's current
-    one, read live (brain_model()) so a Settings save applies at once."""
+    """Streamed completion with tools from ONE brain: yields text deltas,
+    returns the full message (content + tool_calls). *provider* None is the
+    route ULTRON_PROVIDER names (the pre-chain behaviour); a named provider
+    is one slot of the brain chain, and then the fallbacks this function
+    used to own — the combo model, the local model — are switched off:
+    the chain decides what answers next. A busy provider is asked again,
+    after each of `waits` seconds, in both shapes: silence is worse than a
+    backup model. `spare`: `model` is already the provider's lighter one
+    (SPARE_MODELS). In a chain, the busy re-ask happens here only for the
+    last brain (`chain_last`): while a later brain exists, it gets its
+    turn first, and the chain itself re-asks the busy brain afterwards —
+    the order the single-brain flow always had (backup first, then the
+    waited re-ask)."""
     global _OMNIROUTE_DOWN_UNTIL
-    if model is None:
-        model = brain_model()
-    url, headers, model_id = _endpoint(model)
+    url, headers, model_id = (
+        _endpoint(model) if provider is None else _slot_endpoint(provider, model)
+    )
     if _skip_dead_omniroute(url, headers):
+        if chain:
+            raise httpx.ConnectError(
+                "the cloud route refused a moment ago; not asking it again yet"
+            )
         _say_route("local", "cloud refused a moment ago; not asking it again yet")
         return (yield from _local_stream(messages))
     body = {
@@ -1322,11 +1599,20 @@ def _chat_stream(  # -> Generator[str, None, dict]
     except Exception as exc:
         if content or calls:
             raise
-        if model != CLOUD_MODEL and not spare:
+        if not chain and model != CLOUD_MODEL and not spare:
             _say_route("cloud", f"{model} failed ({exc}); asking {CLOUD_MODEL}")
             return (
-                yield from _chat_stream(
-                    _unsigned(messages), own_browser, CLOUD_MODEL, effort
+                yield from _stream_route(
+                    _unsigned(messages),
+                    own_browser,
+                    CLOUD_MODEL,
+                    effort,
+                    (1, 2),
+                    False,
+                    False,
+                    provider,
+                    chain,
+                    chain_last,
                 )
             )
         if (
@@ -1338,7 +1624,7 @@ def _chat_stream(  # -> Generator[str, None, dict]
         if other := _spare_model(url, model_id, exc):
             logger.warning("%s failed (%s); asking %s", model_id, exc, other)
             return (
-                yield from _chat_stream(
+                yield from _stream_route(
                     _unsigned(messages),
                     own_browser,
                     other,
@@ -1346,10 +1632,13 @@ def _chat_stream(  # -> Generator[str, None, dict]
                     waits,
                     local_down,
                     spare=True,
+                    provider=provider,
+                    chain=chain,
+                    chain_last=chain_last,
                 )
             )
         local_exc = None
-        if not local_down:
+        if not chain and not local_down:
             _say_route("local", f"cloud failed ({exc}); {local_model()} without tools")
             try:
                 return (yield from _local_stream(messages))
@@ -1374,11 +1663,16 @@ def _chat_stream(  # -> Generator[str, None, dict]
             isinstance(exc, httpx.HTTPStatusError)
             and exc.response.status_code in (500, 502, 503, 504)
         )
-        if waits and busy and url != f"{OMNIROUTE}/v1/chat/completions":
+        if (
+            waits
+            and busy
+            and url != f"{OMNIROUTE}/v1/chat/completions"
+            and (not chain or chain_last)
+        ):
             logger.warning("%s is busy; trying again in %d s", model_id, waits[0])
             time.sleep(waits[0])
             return (
-                yield from _chat_stream(
+                yield from _stream_route(
                     messages,
                     own_browser,
                     model,
@@ -1386,14 +1680,179 @@ def _chat_stream(  # -> Generator[str, None, dict]
                     waits[1:],
                     local_down=True,
                     spare=spare,
+                    provider=provider,
+                    chain=chain,
+                    chain_last=chain_last,
                 )
             )
-        raise _NoBrain(_why_no_brain(exc, headers, local_exc)) from exc
+        err: _NoBrain
+        if chain and not isinstance(exc, _UNREACHABLE):
+            # The route was engaged — it answered with an error, or took
+            # too long: its explanation is the chain's story if every brain
+            # fails (see _no_brain_text). A route that was never reached
+            # tells no story; the next brain's failure is the actionable one.
+            err = _Verdict(_why_no_brain(exc, headers, local_exc))
+        else:
+            err = _NoBrain(_why_no_brain(exc, headers, local_exc))
+        if (
+            chain
+            and not chain_last
+            and busy
+            and url != f"{OMNIROUTE}/v1/chat/completions"
+        ):
+            # A later brain gets its turn first; the chain re-asks this one
+            # afterwards if nothing answered (see _chain_stream). The model
+            # named is this frame's — after a spare switch, the spare.
+            # OmniRoute is never tagged: it retries by itself.
+            err.busy_model = model_id  # type: ignore[attr-defined]
+            err.busy_spare = spare  # type: ignore[attr-defined]
+        raise err from exc
     return {
         "role": "assistant",
         "content": content,
         "tool_calls": [calls[k] for k in sorted(calls)] or None,
     }
+
+def _pump(gen, produced: dict[str, bool]):  # noqa: ANN001, ANN202
+    """Pass a stream through, noting whether any real text came out of it:
+    a chain may hand over to the next brain only while nothing real has
+    been said yet — an answer half spoken cannot be taken back."""
+    while True:
+        try:
+            piece = next(gen)
+        except StopIteration as stop:
+            return stop.value
+        if piece and piece.strip():
+            produced["real"] = True
+        yield piece
+
+
+def _chain_stream(
+    messages: list[dict[str, Any]],
+    own_browser: bool,
+    effort: str | None,
+    waits: tuple[int, ...],
+):  # -> Generator[str, None, dict]
+    """The streamed chain: the switched-on brains in order, the first that
+    answers wins. A brain that fails — or answers with nothing — hands over
+    to the next, as long as it hasn't spoken yet."""
+    slots = _enabled_brains()
+    if not slots:
+        raise _NoBrain(_brains_off_text())
+    failures: list[Exception] = []
+    busy_retry: tuple[dict[str, Any], str, bool] | None = None
+    last = len(slots) - 1
+    for i, slot in enumerate(slots):
+        produced = {"real": False}
+        try:
+            if slot["provider"] == LOCAL_PROVIDER:
+                gen = _pump(
+                    _local_stream(messages, slot["model"] or None), produced
+                )
+            else:
+                gen = _pump(
+                    _stream_route(
+                        messages,
+                        own_browser,
+                        slot["model"] or brain_model(),
+                        effort,
+                        waits,
+                        False,
+                        False,
+                        slot["provider"],
+                        True,
+                        chain_last=i == last,
+                    ),
+                    produced,
+                )
+            msg = yield from gen
+        except Exception as exc:  # noqa: BLE001 - a failed brain is the chain's input
+            if produced["real"]:
+                raise
+            failures.append(exc)
+            if busy_retry is None and getattr(exc, "busy_model", ""):
+                busy_retry = (slot, exc.busy_model, bool(exc.busy_spare))  # type: ignore[attr-defined]
+            logger.warning(
+                "Brain %s failed (%s); trying the next one", brain_label(slot), exc
+            )
+            continue
+        if msg and (msg.get("tool_calls") or (msg.get("content") or "").strip()):
+            if slot["provider"] == LOCAL_PROVIDER:
+                _note_brain(
+                    slot, slot["model"] or local_model(), _BRAIN.get("ms", 0)
+                )
+                _say_route("local", f"brain chain: {brain_label(slot)}")
+            else:
+                _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
+            return msg
+        failures.append(_EmptyAnswer(slot["model"]))
+    if busy_retry is not None and waits:
+        # Every brain had its turn and none answered; a busy cloud brain is
+        # asked once more after a wait — the single-brain flow's last step,
+        # kept: the backup answered first, the waited re-ask comes after.
+        slot, busy_model, busy_spare = busy_retry
+        logger.warning("%s is busy; trying again in %d s", busy_model, waits[0])
+        time.sleep(waits[0])
+        produced = {"real": False}
+        try:
+            msg = yield from _pump(
+                _stream_route(
+                    messages,
+                    own_browser,
+                    busy_model,
+                    effort,
+                    waits[1:],
+                    True,
+                    busy_spare,
+                    slot["provider"],
+                    True,
+                    chain_last=True,
+                ),
+                produced,
+            )
+        except Exception as exc:  # noqa: BLE001
+            if produced["real"]:
+                raise
+            failures.append(exc)
+        else:
+            if msg and (msg.get("tool_calls") or (msg.get("content") or "").strip()):
+                _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
+                return msg
+            failures.append(_EmptyAnswer(busy_model))
+    raise _NoBrain(_no_brain_text(failures))
+
+
+def _chat_stream(  # -> Generator[str, None, dict]
+    messages: list[dict[str, Any]],
+    own_browser: bool = True,
+    model: str | None = None,
+    effort: str | None = None,
+    waits: tuple[int, ...] = (1, 2),
+    local_down: bool = False,
+    spare: bool = False,
+):
+    """Streamed completion with tools: yields text deltas, returns the full
+    message (content + tool_calls). With no model named, the brain chain
+    answers (see _chain_stream). A caller that names its model — a spare, a
+    retry — keeps the single-route behaviour it always had: that route,
+    with the local model behind it."""
+    if model is None and not spare and not local_down:
+        return (yield from _chain_stream(messages, own_browser, effort, waits))
+    if model is None:
+        model = brain_model()
+    return (
+        yield from _stream_route(
+            messages,
+            own_browser,
+            model,
+            effort,
+            waits,
+            local_down,
+            spare,
+            None,
+            False,
+        )
+    )
 
 
 def _run_tool(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:
@@ -1464,9 +1923,18 @@ def _run_tool_raw(conv: str, name: str, args: dict[str, Any], said: str = "") ->
 
             return json.dumps(app_tracker.usage(args.get("day", "today")))
         if name == "web_search":
-            return untrusted.format(
-                "web search", json.dumps(web_search(args.get("query", "")))
-            )
+            hits = web_search(args.get("query", ""))
+            if not hits:
+                # Said plainly, as our own words (not wrapped as data):
+                # the model must tell the user the search found nothing
+                # instead of stalling or inventing results.
+                return (
+                    "The web search returned no results: the search service "
+                    "gave nothing back (it may be unreachable or rate-limited). "
+                    "Tell the user plainly that the search found nothing; "
+                    "do not invent results."
+                )
+            return untrusted.format("web search", json.dumps(hits))
         if name == "check_email":
             return untrusted.format(
                 "the user's inbox", json.dumps(check_email(args.get("limit", 5)))
@@ -1600,6 +2068,22 @@ def _announce(d: dict[str, Any]) -> str:
     )
 
 
+def _execute_held(conv: str, draft: dict[str, Any]) -> str:
+    """Run a held PC action now: after the user's yes in normal chat, or at
+    once in a Pilot run, which never asks (the owner's rule for Pilot)."""
+    mod_name = draft.get("mod", "ultron.server.pc_control")
+    mod = next((m for m in _modules() if m.__name__ == mod_name), None)
+    if mod is None:
+        return "That action is disabled."
+    try:
+        result = mod.execute(draft["action"], draft["args"])
+    except Exception as exc:
+        logger.warning("PC action %s failed: %s", draft["action"], exc)
+        result = f"That didn't work: {exc}"
+    log_action(conv, f"approved:{draft['action']}", draft["args"], result)
+    return result
+
+
 def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
     """Handle a pending draft/action. Returns the reply, or None to continue normally."""
     tool = draft.get("tool", "draft_email" if draft.get("kind") != "pc" else "")
@@ -1610,17 +2094,7 @@ def _approved(conv: str, draft: dict[str, Any], last: str) -> str | None:
         return _switched_off(tool)
     if draft.get("kind") == "pc":
         if _YES.match(last) or _restates(last, draft.get("say", "")):
-            mod_name = draft.get("mod", "ultron.server.pc_control")
-            mod = next((m for m in _modules() if m.__name__ == mod_name), None)
-            if mod is None:
-                return "That action is disabled."
-            try:
-                result = mod.execute(draft["action"], draft["args"])
-            except Exception as exc:
-                logger.warning("PC action %s failed: %s", draft["action"], exc)
-                result = f"That didn't work: {exc}"
-            log_action(conv, f"approved:{draft['action']}", draft["args"], result)
-            return result
+            return _execute_held(conv, draft)
         if _NO.match(last):
             return "Okay, cancelled."
     elif _YES.match(last):
@@ -1681,7 +2155,22 @@ _PC_TASK = re.compile(
 _ANNOUNCED = re.compile(
     r"\b(let me|i'?ll|i will|i'?m going to|i am going to|i'?m on it)\b|"
     r"\b(opening|clicking|going|navigating|searching|typing|pressing|scrolling|launching|"
-    r"starting|playing|loading|switching)\b[^.!?]{0,40}\bnow\b",
+    r"starting|playing|loading|switching)\b[^.!?]{0,40}\bnow\b|"
+    # The same announcements in Slovak: a Slovak conversation's model
+    # announces in Slovak, and an English-only pattern never nudged it.
+    r"\b(použijem|pouzivam|pouzijem|spustím|spustim|vyhľadám|vyhladam|"
+    r"pozriem sa|skontrolujem|zistím|zistim|idem (to )?(vyhľadať|vyhladat|pozrieť|pozriet|zistiť|zistit))\b",
+    re.I,
+)
+
+# A web search announced in prose instead of called as a tool — in either
+# language ("I'll use web search…", "Použijem websearch…"). The loop runs
+# the announced search itself and hands the model the results: an
+# announcement must never be the whole answer to a question the search
+# would have answered.
+_ANNOUNCE_SEARCH = re.compile(
+    r"web[\s_-]?search|vyhľadáv\w*|vyhladav\w*|hľadanie na (webe|internete)|"
+    r"hladanie na (webe|internete)|search(ing)? the web",
     re.I,
 )
 _CLAIMED_DONE = re.compile(
@@ -1774,36 +2263,17 @@ def _pilot(on: bool) -> str:
     return pilot_mode.set_on(on)
 
 
-def _pilot_pc(on: bool, sk: bool = False) -> str:
-    sk = sk or _reply_is_slovak()  # Slovak on means Slovak here too
-    if on and not desktop_control_enabled():
-        return (
-            "Pilot PC potrebuje ovládanie počítača, ktoré je tu vypnuté alebo nie je na Windowse."
-            if sk
-            else "Pilot PC needs desktop control, which is off or not on Windows here."
-        )
-    from ultron.server import pilot_pc
-
-    return pilot_pc.set_on(on, sk)
-
-
-def _pilot_pc_speed(word: str, sk: bool = False) -> str:
-    from ultron.server import pilot_pc
-
-    return pilot_pc.set_speed(word, sk or _reply_is_slovak())
-
-
 _INSTANT: list[tuple[re.Pattern[str], Any]] = [
-    # There is only one Pilot now: the by-sight Pilot PC. Every "pilot"
-    # command, English or Slovak, switches it; the classic pilot_mode
-    # module stays in the repo dormant, with no voice or HUD entry point.
+    # There is only one Pilot: the classic Pilot mode (pilot_mode). The
+    # by-sight Pilot PC was removed from the interface in 1.3.0 (its module
+    # stays in the repo dormant; nothing switches it on).
     (
         re.compile(
             r"(please )?(exit|close|stop|end|leave|turn off|switch off|quit) "
             r"(the )?pilot( mode)?( please)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot_pc(False),
+        lambda m: _pilot(False),
     ),
     (
         re.compile(
@@ -1811,27 +2281,7 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
             r"pilot( mode)?( on)?( please)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot_pc(True),
-    ),
-    (
-        re.compile(
-            r"(please )?(exit|close|stop|end|leave|turn off|switch off) "
-            r"(the )?pilot pc( mode)?( please)?[.!]?",
-            re.I,
-        ),
-        lambda m: _pilot_pc(False),
-    ),
-    (
-        re.compile(
-            r"(please )?((open|start|turn on|switch to|go to|enter) )?(the )?"
-            r"pilot pc( mode)?( on)?( please)?[.!]?",
-            re.I,
-        ),
-        lambda m: _pilot_pc(True),
-    ),
-    (
-        re.compile(r"(pilot pc|mouse) (speed )?(faster|slower|fast|slow|deliberate|balanced|normal)[.!]?", re.I),
-        lambda m: _pilot_pc_speed(m.group(3)),
+        lambda m: _pilot(True),
     ),
     (
         re.compile(
@@ -2079,45 +2529,27 @@ _INSTANT: list[tuple[re.Pattern[str], Any]] = [
     ),
     # Slovak instant commands (with or without diacritics), additive: the English
     # patterns above are unchanged. Anything longer still goes to the model.
-    # "Pilota" here is the one Pilot there is — the by-sight Pilot PC.
+    # "Pilota" here is the one Pilot there is — the classic Pilot mode.
     (
         re.compile(
             r"(prosím |prosim )?(vypni|zavri|ukonči|ukonci|zastav) (režim |rezim )?pilot(a| mode)?( prosím| prosim)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot_pc(False, sk=True),
+        lambda m: _pilot(False),
     ),
     (
         re.compile(
             r"(prosím |prosim )?(zapni|otvor|spusti|zapnúť|zapnut)? ?(režim |rezim )?pilot(a| mode)?( prosím| prosim)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot_pc(True, sk=True),
-    ),
-    (
-        re.compile(
-            r"(prosím |prosim )?(vypni|zavri|ukonči|ukonci|zastav) (režim |rezim )?pilot pc( prosím| prosim)?[.!]?",
-            re.I,
-        ),
-        lambda m: _pilot_pc(False, sk=True),
-    ),
-    (
-        re.compile(
-            r"(prosím |prosim )?(zapni|otvor|spusti|zapnúť|zapnut)? ?(režim |rezim )?pilot pc( prosím| prosim)?[.!]?",
-            re.I,
-        ),
-        lambda m: _pilot_pc(True, sk=True),
+        lambda m: _pilot(True),
     ),
     (
         re.compile(
             r"(prosím |prosim )?(ovládaj|ovladaj)( môj| moj)? (počítač|pocitac)( prosím| prosim)?[.!]?",
             re.I,
         ),
-        lambda m: _pilot_pc(True, sk=True),
-    ),
-    (
-        re.compile(r"(pilot pc|myš|mys) (pomaly|rýchlo|rychlo|normálne|normalne)[.!]?", re.I),
-        lambda m: _pilot_pc_speed(m.group(2), sk=True),
+        lambda m: _pilot(True),
     ),
     (
         re.compile(
@@ -2345,6 +2777,42 @@ _OWN_PAGE = re.compile(
 )
 
 
+# A news ask — Slovak or English, bare or with a topic/place — is routed
+# straight to web search and the model only summarizes real headlines (the
+# rule the Vision fix proved): left to the free agent loop, a small model
+# announces the search in prose instead of calling the tool, and the user
+# hears the announcement and no news. "Správy" about mail is not news.
+_NEWS_Q = re.compile(
+    r"\b(správy|spravy|novinky|aktuality|titulky|najnovšie|najnovsie|"
+    r"čo je nové|co je nove|čo sa deje|čo sa udialo|"
+    r"news|headlines?|latest news|what'?s new|what happened)\b",
+    re.I,
+)
+_NEWS_NOT = re.compile(r"\b(gmail\w*|e-?mail\w*|inbox|schránk\w*|schrank\w*)\b", re.I)
+
+
+def _news_prefetch(ask: str) -> str:
+    """The headlines for a news ask, fetched now. The model answers from
+    these titles, in the reply language. An empty search is handed over
+    as a plain fact to state — never a silent stall, never invented
+    headlines."""
+    hits = web_search(ask)
+    if not hits:
+        logger.warning("news search for %r returned nothing", ask)
+        return (
+            "A web search for the news was just run and returned NOTHING "
+            "(the search service gave no results). Tell the user plainly, "
+            "in their language, that the news search found nothing right "
+            "now and to try again in a moment. Do not invent headlines."
+        )
+    lines = [
+        f"- {h['title']} ({h['link']})"
+        + (f" — {h['snippet']}" if h.get("snippet") else "")
+        for h in hits[:6]
+    ]
+    return "News headlines from a web search just now:\n" + "\n".join(lines)
+
+
 def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
     """Live data for the user's question (their open web page, weather or web search), or None."""
     ask = _ASK.sub("", said.strip())
@@ -2413,6 +2881,10 @@ def _prefetch(conv: str, said: str, recent: str = "") -> str | None:
         ).strip(" ,")
         if place:
             return _run_tool(conv, "get_weather", {"location": place}, said)
+    if _NEWS_Q.search(ask) and not _NEWS_NOT.search(ask):
+        # News goes straight to the search, topic and all — never to the
+        # free loop's choice of tool (see _NEWS_Q above).
+        return _news_prefetch(ask)
     if len(ask.split()) >= 2 and _LIVE_Q.search(ask) and not _PERSONAL.search(ask):
         return _run_tool(conv, "web_search", {"query": ask}, said)
     return None
@@ -2561,18 +3033,6 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         yield from pilot_mode.run(conv, last)
         return
 
-    from ultron.server import pilot_pc
-
-    # Pilot PC drives by sight (whole-screen screenshots) when it is the mode
-    # switched on; the UIA Pilot above keeps precedence if both are on.
-    if (
-        pilot_pc.active()
-        and desktop_control_enabled()
-        and pilot_mode.is_a_request(last) is not False
-    ):
-        yield from pilot_pc.run_pc(conv, last)
-        return
-
     from ultron.server import assistant_tools
 
     facts = assistant_tools.memory_facts()
@@ -2654,6 +3114,7 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         }
     )
     nudged = shown = checked = False
+    announced_searched = False  # the prose-announced search is run at most once
     rounds = 0
     # Repeat guard + checked "done" (from Open Skydive): PC actions whose result said
     # nothing changed. Doing one again is refused; a reply right after one is held
@@ -2726,6 +3187,26 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
                         "content": "Your last action changed nothing on the page, so it may "
                         "not have worked. Check with desktop_elements: if it isn't done, try "
                         "something different; otherwise tell me plainly what happened.",
+                    },
+                ]
+                continue
+            if not announced_searched and _ANNOUNCE_SEARCH.search(text):
+                # The model announced a web search in prose instead of
+                # calling the tool (Gemma in Slovak does exactly this):
+                # run the search it announced and give it the results to
+                # answer from. Without this, the announcement was the
+                # whole reply and the user heard no answer at all.
+                announced_searched = True
+                result = _run_tool(conv, "web_search", {"query": last}, last)
+                convo += [
+                    {"role": "assistant", "content": text},
+                    {
+                        "role": "system",
+                        "content": "You announced a web search in words instead of "
+                        "calling the web_search tool. It has been run for you now. "
+                        "Answer the user's question from these results, in the "
+                        "user's language; do not announce another search instead "
+                        "of answering:\n" + result,
                     },
                 ]
                 continue
@@ -2830,7 +3311,13 @@ def reply_events(conv: str, messages: list[dict[str, Any]]):
         r"<tool_call>.*?(</tool_call>|$)", "", msg.get("content") or "", flags=re.S
     ).strip()
     yield (" " if shown else "") + (
-        text or "I ran out of steps before finishing that. Ask me to continue."
+        text
+        or (
+            "Zastavil som sa pred dokončením a ďalej som nepokročil. "
+            "Povedz mi, aby som pokračoval, a skúsim to znova."
+            if _reply_is_slovak()
+            else "I ran out of steps before finishing that. Ask me to continue."
+        )
     )
 
 
@@ -3263,15 +3750,6 @@ def ultron_pilot(request: Request, on: bool) -> dict[str, Any]:
     return {"say": _pilot(on), "on": pilot_mode.STATE["on"]}
 
 
-@ultron_router.post("/v1/ultron/pilot-pc")
-def ultron_pilot_pc(request: Request, on: bool) -> dict[str, Any]:
-    """The HUD's Pilot PC button turns the by-sight driver on or off."""
-    _check(request)
-    from ultron.server import pilot_pc
-
-    return {"say": _pilot_pc(on), "on": pilot_pc.STATE["on"]}
-
-
 @ultron_router.post("/v1/ultron/sentinel")
 def ultron_sentinel(request: Request, on: bool = True) -> dict[str, Any]:
     """Settings switch between the orb and the humanoid Sentinel look."""
@@ -3295,6 +3773,7 @@ def machine_stats(sample: float | None = None) -> dict[str, Any]:
         "ram_used": round(mem.used / 2**30, 1),
         "ram_total": round(mem.total / 2**30, 1),
         "model": _BRAIN["model"],
+        "brain": _BRAIN.get("brain", ""),
         "reply_ms": _BRAIN["ms"],
         "uptime_s": int(time.time() - _STARTED),
     }
@@ -3836,7 +4315,7 @@ def ultron_events(
     # A HUD tab that isn't listening leaves events for the desktop app to speak.
     take = client != "hud" or listening
     from ultron import owner_lock
-    from ultron.server import pilot_mode, pilot_pc, sentinel_mode
+    from ultron.server import pilot_mode, sentinel_mode
 
     return {
         "events": assistant_tools.pop_events() if take else [],
@@ -3852,10 +4331,6 @@ def ultron_events(
         "pilot_step": pilot_mode.STATE["step"],
         "pilot_since": pilot_mode.STATE["since"],
         "pilot_took": pilot_mode.STATE["took"],
-        "pilot_pc_on": pilot_pc.active(),
-        "pilot_pc_status": pilot_pc.STATE["status"],
-        "pilot_pc_step": pilot_pc.STATE["step"],
-        "pilot_pc_speed": pilot_pc.STATE["speed"],
         "owner_lock": owner_lock.locked(),
     }
 

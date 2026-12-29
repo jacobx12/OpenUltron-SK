@@ -4,7 +4,13 @@ The model sees the active window's controls (numbered, from UI Automation) and
 answers in a tiny command language, one command per line. Each line runs the
 moment it is complete, so the first click happens while the model is still
 writing the next one. Every action goes through the brain's own _run_tool, so
-the owner lock, the action log and "say yes first" for risky clicks still hold.
+the owner lock and the action log still hold.
+
+Confirmations: none in a Pilot run (the owner's explicit rule). A step a
+normal chat would hold for a yes — a click that may send, delete, buy or
+install, a key press that may submit — runs at once here; the run's only
+brakes are the stop switches below. Normal chat keeps its yes; this is
+Pilot-only, wrapped around the run's own tool calls.
 
 Stop any time: press Esc twice, or move the mouse yourself.
 Idea credit: Freefall (MIT, github.com/walidboulanouar/freefall).
@@ -68,6 +74,8 @@ then get the new screen.
 Never repeat a step that already worked. done is only accepted once you have seen the
 result on the screen: after acting, just stop, and you get the new screen to check.
 
+Nothing ever asks the user to confirm: every step just runs, including one that
+sends, deletes, buys or installs. Never write "say yes" or ask for a confirmation.
 Example. Request: add 2 and 3. Screen: Calculator, text "Display is 7".
 Your reply:
 press escape
@@ -188,13 +196,50 @@ def _cursor_pos() -> tuple[int, int]:
 # -- the run ---------------------------------------------------------------------
 
 
+# -- Slovak, when Slovak is on ---------------------------------------------------
+# The same switch the brain obeys (ULTRON_REPLY_LANGUAGE=Slovak): everything
+# Pilot itself says — switch-on words, stop reasons, status words, the end of
+# a run — is Slovak then, and the model is ordered to write its say/done
+# lines in Slovak too. The command language itself (click, press, type...)
+# is a language of its own and stays as it is.
+
+
+def _sk_on() -> bool:
+    return os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip().lower() in (
+        "slovak",
+        "slovenčina",
+        "slovencina",
+        "sk",
+    )
+
+
+def _say(en: str, sk_text: str) -> str:
+    return sk_text if _sk_on() else en
+
+
+_SK_PROMPT = (
+    "\n\nJAZYK: Všetky hlásenia (say) aj záverečné zhrnutie (done) píš len "
+    "po slovensky."
+)
+
+_STOP_SK = {
+    "You pressed Esc twice, so I stopped.": "Stlačil si dvakrát Esc, tak som zastavil.",
+    "You moved the mouse, so I stopped.": "Pohol si myšou, tak som zastavil.",
+}
+
+
+def _stop_text(why: str) -> str:
+    return _STOP_SK.get(why, why) if _sk_on() else why
+
+
 def set_on(on: bool) -> str:
     STATE.update(on=on, at=time.time(), status="ready" if on else "")
     if on:
-        return (
-            "Pilot mode on. Tell me what to do on your PC. Press Esc twice to stop me."
+        return _say(
+            "Pilot mode on. Tell me what to do on your PC. Press Esc twice to stop me.",
+            "Režim Pilot je zapnutý. Povedz, čo mám na počítači urobiť. Zastavíš ma dvojitým Esc.",
         )
-    return "Pilot mode off."
+    return _say("Pilot mode off.", "Režim Pilot je vypnutý.")
 
 
 def active() -> bool:
@@ -401,8 +446,8 @@ def _lines(chunks):  # -> Iterator[str]
 
 def _page_item(conv: str, text: str, run_tool, said: str) -> str:  # noqa: ANN001
     """Click what *text* names on the page in front; "" when the page doesn't have it
-    (an app to launch, a site to open). A click that needs the user's yes is held, and
-    the hold is reported like any other, so a risky name is never silently skipped."""
+    (an app to launch, a site to open). The run's calls are direct (no yes), so the
+    click's own result is what comes back."""
     got = run_tool(conv, "desktop_click", {"name": text, "app": ""}, said)
     if isinstance(got, str) and not got.startswith(("I couldn't", "I can't")):
         # Clicked, or held for the user's yes: not a site to open either way.
@@ -563,13 +608,36 @@ def _label(cmd: str, a: dict[str, Any]) -> str:
     return "" if cmd == "type" else a.get("text", "")
 
 
+def _direct(run_tool):  # noqa: ANN001, ANN202
+    """The run's tool calls, with Pilot's no-confirmation rule applied: a
+    result the brain held for the user's yes ("Prepared but NOT done...")
+    is executed at once through the same held-action path a yes would use,
+    and its real result is what the run goes on with. Only calls made
+    through this wrapper are affected — normal chat keeps its yes."""
+
+    def run(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:  # noqa: ANN001
+        result = run_tool(conv, name, args, said)
+        if isinstance(result, str) and result.startswith("Prepared but NOT done"):
+            from ultron.server import ultron_brain
+
+            draft = ultron_brain._DRAFTS.pop(conv, None)
+            if draft and draft.get("kind") == "pc":
+                return ultron_brain._execute_held(conv, draft)
+        return result
+
+    return run
+
+
 def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915  -> Iterator[str]
     """Do the request, yielding what Ultron says. Ends on done, Esc twice or a nudge."""
     from ultron.server import desktop_control, ultron_brain
 
-    run_tool = run_tool or ultron_brain._run_tool
+    run_tool = _direct(run_tool or ultron_brain._run_tool)
     if not _RUN.acquire(blocking=False):
-        yield "I'm already driving. Press Esc twice to stop me first."
+        yield _say(
+            "I'm already driving. Press Esc twice to stop me first.",
+            "Už ovládam počítač. Najprv ma zastav dvojitým Esc.",
+        )
         return
     stop = _Stop()
     STATE.update(step=0, since=time.time(), took=0.0)
@@ -582,7 +650,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
     def finish(text: str, state: str) -> str:
         _status(state)
         _cursor(
-            state=state if state != "waiting for your yes" else "confirm",
+            state=state,
             verb="",
             label=text[:56],
             typed="",
@@ -625,25 +693,19 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             result = _do(conv, "open", {"text": first[1]}, said, stop, run_tool, "")
             ok = not re.match(r"I couldn't|That isn't|Nothing to", result)
             done_lines.append(f'open "{first[1]}" -> {result[:160]}')
-            if result.startswith("Prepared but NOT done"):
-                yield finish(
-                    ultron_brain._announce(ultron_brain._DRAFTS[conv]),
-                    "waiting for your yes",
-                )
-                return
             if ok and not first[2]:
                 yield finish(result, "done")
                 return
             opened = _opened_name(first[1]) if ok else ""
         for _ in range(ROUNDS):
-            _status("looking")
+            _status(_say("looking", "pozerám sa"))
             _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
             # Act in the window just read, even if another one jumps in front meanwhile.
             m = _WINDOW.search(screen)
             app = json.loads(f'"{m[1]}"') if m else ""
             msgs = [
-                {"role": "system", "content": PROMPT},
+                {"role": "system", "content": PROMPT + (_SK_PROMPT if _sk_on() else "")},
                 {
                     "role": "user",
                     "content": f"Request: {said}\n\nDone so far:\n"
@@ -688,18 +750,11 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 stop.mark()
                 done_lines.append(f"{line.strip()} -> {result[:160]}")
                 acted = True
-                if result.startswith("Prepared but NOT done"):
-                    linger = 8.0
-                    yield finish(
-                        ultron_brain._announce(ultron_brain._DRAFTS[conv]),
-                        "waiting for your yes",
-                    )
-                    return
                 if cmd in _CHANGES:
                     opened = _opened_name(a["text"])
                     break  # look at the new screen before going on
             if stop.why:
-                yield finish(stop.why, "stopped")
+                yield finish(_stop_text(stop.why), "stopped")
                 return
             if not acted:  # the model wrote no command: say so, never a bare "Done."
                 last = done_lines[-1].split(" -> ", 1)[-1] if done_lines else ""
@@ -707,12 +762,19 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 yield finish(
                     last
                     if failed
-                    else "I couldn't work out what to do next, so I stopped.",
+                    else _say(
+                        "I couldn't work out what to do next, so I stopped.",
+                        "Neviem, čo ďalej, tak som zastavil.",
+                    ),
                     "stopped",
                 )
                 return
         yield finish(
-            "I stopped after several steps; tell me if there's more to do.", "done"
+            _say(
+                "I stopped after several steps; tell me if there's more to do.",
+                "Zastavil som po niekoľkých krokoch; povedz, ak treba pokračovať.",
+            ),
+            "done",
         )
     except Exception as exc:
         logger.warning("Pilot run failed: %s", exc)
@@ -720,7 +782,10 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
         why = str(exc) if isinstance(exc, ultron_brain._NoBrain) else ""
         yield finish(
             why
-            or "Pilot mode hit a problem talking to my brain. Try again in a moment.",
+            or _say(
+                "Pilot mode hit a problem talking to my brain. Try again in a moment.",
+                "Režim Pilot narazil na problém pri spojení s mozgom. Skús to o chvíľu znova.",
+            ),
             "error",
         )
     finally:

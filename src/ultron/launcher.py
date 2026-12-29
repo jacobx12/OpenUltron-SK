@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import json
 import ntpath
 import os
 import re
@@ -236,15 +237,44 @@ def model_summary(keys: dict[str, str]) -> list[str]:
     def val(key: str) -> str:
         return keys.get(key, "").strip() or NOT_SET
 
+    def chain() -> str:
+        """The brain chain (1.3.0) as one line, when one is stored: the
+        brains in order, a switched-off one marked — the start deploys
+        exactly this, not the single legacy provider under it."""
+        try:
+            slots = json.loads(keys.get("ULTRON_BRAINS", ""))
+        except (TypeError, ValueError):
+            return ""
+        if not isinstance(slots, list):
+            return ""
+        parts = []
+        for slot in slots:
+            if not isinstance(slot, dict):
+                continue
+            name = str(slot.get("provider", "")).strip()
+            label = "lokálne" if name == "local" else (name or "omniroute")
+            model = str(slot.get("model", "")).strip() or NOT_SET
+            parts.append(f"{label} · {model}" + ("" if slot.get("enabled", True) else " (vypnutý)"))
+        return " → ".join(parts)
+
     provider = keys.get("ULTRON_PROVIDER", "").strip()
-    brain = f"{provider} · {val('ULTRON_BRAIN_MODEL')}" if provider else NOT_SET
+    brain = chain() or (
+        f"{provider} · {val('ULTRON_BRAIN_MODEL')}" if provider else NOT_SET
+    )
+    vision_provider = keys.get("ULTRON_VISION_PROVIDER", "").strip()
+    vision_cloud = keys.get("ULTRON_VISION_CLOUD_MODEL", "").strip()
+    vision = (
+        f"{vision_provider} · {vision_cloud}"
+        if vision_provider and vision_cloud
+        else val("ULTRON_VISION_MODEL")
+    )
     stt_model = keys.get("ULTRON_DESKTOP_STT", "").strip()
     stt_lang = keys.get("ULTRON_STT_LANGUAGE", "").strip()
     stt = (f"Whisper {stt_model}" + (f" ({stt_lang})" if stt_lang else "")) if stt_model else NOT_SET
     return [
         f"  Mozog: {brain}",
         f"  Lokálna záloha (Ollama): {val('OMNIROUTE_LOCAL_FALLBACK')}",
-        f"  Vision model (Pilot a čítanie obrazovky): {val('ULTRON_VISION_MODEL')}",
+        f"  Vision model (Pilot a čítanie obrazovky): {vision}",
         f"  Rozpoznávanie reči: {stt}",
         f"  Hlas: {val('ULTRON_VOICE')}",
     ]

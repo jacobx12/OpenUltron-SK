@@ -1,10 +1,18 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** OpenUltronu 1.2.2 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.3.0 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
 free AI kľúče aj ostatné jazyky. Navyše je slovenčina.
+
+**Nové v 1.3.0 — reťaz mozgov a návrat klasického Pilota:** v nastaveniach
+je zoznam 1 až 5 mozgov v poradí — keď jeden zlyhá, odpovie ďalší v poradí
+a lokálna Ollama je len jeden z nich (dá sa vypnúť aj odstrániť). Vision
+model pre Pilota a čítanie obrazovky sa dá zvoliť od ľubovoľného
+poskytovateľa. Pilot je opäť pôvodný klasický a kroky vykonáva rovno, bez
+áno/nie potvrdzovaní. Podrobnosti sú v sekcii „Novinky vo verzii 1.3.0"
+na konci návodu.
 
 **Nové v 1.2.0 — jednoduché nastavenie po svojom:** autorov anglický
 terminálový sprievodca už netreba. AI, kľúč, model, slovenčinu, Gmail aj
@@ -46,13 +54,20 @@ cd ..
 V HUD otvor **Settings → AI a pripojenie**. Všetko na jednom mieste,
 po slovensky, bez terminálu a bez ručného editovania súborov:
 
-- **Poskytovateľ AI** — klikací zoznam (NVIDIA, OpenRouter, Gemini, GLM,
-  OpenAI, Claude, DeepSeek, iná kompatibilná služba, alebo len lokálne).
-- **API kľúč** — vlož ho do poľa a stlač **Test**: appka kľúč skutočne
-  overí u providera a povie, či funguje. Vedľa poľa je **oko** — prepne
+- **Mozgy (nové v 1.3.0)** — zoznam 1 až 5 mozgov v poradí priority.
+  Každý mozog má poskytovateľa (NVIDIA, OpenRouter, Gemini, GLM, OpenAI,
+  Claude, DeepSeek, iná kompatibilná služba, OmniRoute alebo
+  **Lokálne — Ollama**), model zo zoznamu, vlastný **Test** aj s časom
+  odpovede, prepínač zapnúť/vypnúť, posun hore/dole a odstránenie.
+  Tlačidlom **Pridať mozog** pridáš ďalší, najviac 5. Tvoje doterajšie
+  nastavenie (hlavný poskytovateľ + Ollama záloha) sa pri prvom spustení
+  samo prevedie na mozog 1 a mozog 2 — nič sa nestratí.
+- **API kľúč** — pri každom mozgovi je pole na kľúč jeho poskytovateľa
+  a **Test**: appka kľúč skutočne overí u providera a povie, či funguje. Vedľa poľa je **oko** — prepne
   pole na viditeľný text, aby si si skontroloval, čo si vložil (to isté
   oko má aj pole hesla aplikácie Gmail). Uložený kľúč sa ukazuje len
-  maskovaný (napr. `...M8K-`), celý ho nevidí nikto.
+  maskovaný (napr. `...M8K-`), celý ho nevidí nikto. Kľúč je spoločný
+  pre všetkých mozgov toho istého poskytovateľa — zadáva sa raz.
 - **Výber modelov (Cloud Models)** — tie isté kľúče spravuješ aj vo
   výbere modelov: pri každom providerovi je pole na kľúč, **Test** a
   stav, či je online, pri modeli tlačidlo **Nastaviť ako predvolené**
@@ -62,14 +77,20 @@ po slovensky, bez terminálu a bez ručného editovania súborov:
   `nvidia/nemotron-3.5-super-vl-120b-a12b` (odpovedá správne a rýchlo;
   predvolený Lightning často odpovedá prázdnym textom, appka ťa na to
   upozorní, keby si ho vybral).
+- **Vision model (nové v 1.3.0)** — poskytovateľ a model, ktorým Pilot
+  a čítanie obrazovky vidia (napr. NVIDIA Super VL). Ponúkajú sa len
+  modely, ktoré prijímajú obrázky, kľúč sa berie z nastavení daného
+  poskytovateľa (žiadne druhé zadávanie) a **Test** overí model aj
+  s testovacím obrázkom. Keď pole necháš prázdne, platí doterajšie
+  správanie (vstavaný zoznam, potom lokálny model).
 - **Slovenčina** — jeden prepínač zapíše všetko potrebné naraz
   (počúvanie, odpovede, hlas aj Whisper model).
 - **Gmail** — adresa a heslo aplikácie (to je špeciálne heslo z Google
   účtu, nie tvoje bežné heslo).
-- **Ollama záloha** — zoznam tvojich lokálnych modelov, záložný aj ten
-  na čítanie obrazovky vyberieš klikom.
+- **Model na čítanie obrazovky** — lokálny model pre čítanie obrazovky,
+  keď nie je nastavený vision model vyššie.
 - **Uložiť** — zapíše ten istý `cloud-keys.env` ako starý setup.
-  Po uložení Ultron reštartuj, aby si nastavenie načítal.
+  Zmeny platia **hneď, bez reštartu** — aj reťaz mozgov.
 
 ## Nastavenie.cmd (nové v 1.2.0)
 
@@ -153,23 +174,14 @@ napríklad: „Ultron, aké je dnes počasie v Bratislave?“
 
 - `Nastavenie.cmd` — jednoduché nastavenie po slovensky (3 otázky).
 - `Start Ultron.cmd --setup` — pôvodné veľké nastavenie (AI, kľúče, extra).
-- Pilot: povedz „zapni pilota“ alebo stlač PILOT v HUD; zastavíš ho dvojitým
-  Esc, pohybom myši alebo slovom „zastav“. Pred odoslaním/kúpou/mazaním sa pýta
-  a čaká na tvoje „áno“.
-- **Pilot PC** (nové v 1.1.0): ovládanie podľa zraku ako ChatGPT Skydive —
-  Ultron vidí celú obrazovku a sám kliká, píše, scrolluje a ťahá. Zapneš ho
-  tlačidlom **Pilot PC** v HUD alebo vetou „ovládaj počítač“ / „zapni pilot pc“,
-  vypneš „vypni pilot pc“. Potrebuje vision AI kľúč (rovnaký ako pre režim
-  Vízie — zadáva sa v appke, nie do súborov). Bezpečie: pred odoslaním,
-  mazaním, kúpou a inštaláciou sa pýta a čaká na „áno“; na prihlasovacej
-  obrazovke a pri CAPTCHA **vždy zastaví** a heslo/overenie nechá na teba;
-  heslá nikdy nepíše. Zastavíš ho dvojitým Esc alebo pohybom myši. Po 25
-  krokoch sa sám zastaví a pri dlhých úlohách si priebežne obnovuje kontext.
-  Rýchlosť myši: „pilot pc rýchlo“ / „pilot pc pomaly“ / „myš normálne“.
-  Učebný režim: „ukáž mi, kam kliknúť“ — len ukáže miesto, neklikne.
-  Úprimne: je to slučka zo screenshotov (krok = fotka obrazovky + odpoveď
-  modelu), nie živé video ako Skydive, takže je pomalší a pohyblivé ciele mu
-  môžu ujsť.
+- Pilot: povedz „zapni pilota“ alebo stlač **Režim Pilot** v HUD; zastavíš
+  ho dvojitým Esc, pohybom myši alebo slovom „zastav“. Kroky vykonáva rovno,
+  bez áno/nie potvrdzovaní (od 1.3.0 aj pri akciách, pri ktorých sa predtým
+  pýtal) — jediná brzda je tvoje zastavenie.
+- **Pilot PC bol v 1.3.0 odstránený.** V 1.2.2 klasického Pilota nahradil
+  vision Pilot PC, v tvojom teste však nefungoval, tak je od 1.3.0 jediným
+  Pilotom opäť pôvodný klasický **Režim Pilot**. Tlačidlo ani hlasový
+  spúšťač na Pilot PC už v rozhraní nie sú.
 
 ## Spojenie s telefónom
 
@@ -205,6 +217,14 @@ tvoje AI kľúče z PC.
 - **Výber modelu zo zoznamu:** v nastaveniach AI a pripojenia si model vyberieš zo zoznamu skutočných modelov zvoleného poskytovateľa (pri OpenRouteri z jeho živého katalógu aj s cenami a odznakom Zadarmo). Ručné zadanie vlastného modelu zostáva ako možnosť „Vlastný model".
 - **Test modelu aj s časom:** pri modeli aj pri kľúči je tlačidlo Test, ktoré model reálne vyskúša a ukáže výsledok spolu s nameraným časom odpovede (napr. „Funguje · 0,8 s"). Test kľúča overuje kľúč spolu s práve vybraným modelom.
 - **Zmeny platia bez reštartu:** po uložení sa nový poskytovateľ, model aj kľúč nasadia do bežiaceho Ultronu hneď — netreba ho reštartovať.
-- **Len jeden Pilot a bez potvrdzovaní:** v rozhraní zostal jediný Pilot (ten, čo vidí obrazovku). Nepýta sa žiadne áno/nie potvrdenia — ani pri práci na webových stránkach; úlohu vykoná a kroky zapíše do prehľadu. Zastaví sa len na prihlasovacej, heslovej alebo CAPTCHA obrazovke, kde heslá nepíše.
+- **Len jeden Pilot a bez potvrdzovaní:** v rozhraní je jediný Pilot a nepýta sa žiadne áno/nie potvrdenia — ani pri práci na webových stránkach; úlohu vykoná a kroky zapíše do prehľadu. (Ktorý Pilot to je, sa v 1.3.0 zmenilo — pozri novinky 1.3.0 nižšie.)
 - **Slovenčina všade:** keď je zapnutá slovenčina, odpovede, hlásenia aj opisy krokov Pilota sú po slovensky — vrátane lokálnej zálohy cez Ollamu. Ak by odpoveď ušla do angličtiny, Ultron sa raz automaticky prepýta po slovensky.
 - **Štartovací výpis modelov:** pri spustení cez Start Ultron sa vypíše, s čím Ultron štartuje — hlavný mozog (poskytovateľ a model), lokálna záloha, vision model pre Pilota, model rozpoznávania reči a hlas.
+
+## Novinky vo verzii 1.3.0
+
+- **Reťaz mozgov:** namiesto jedného mozgu s natvrdo danou lokálnou zálohou je v **Settings → AI a pripojenie** zoznam 1 až 5 mozgov v poradí priority. Ultron sa pýta zapnutých mozgov v poradí; keď jeden zlyhá (chyba, prázdna odpoveď, timeout), ide ďalší. Lokálna Ollama je len ďalší typ mozgu — dá sa vypnúť alebo úplne odstrániť a žiadna natvrdo daná záloha už neexistuje. Keď zlyhajú všetky zapnuté mozgy, Ultron to povie na rovinu (po slovensky, keď je slovenčina zapnutá). Tvoje doterajšie nastavenie sa pri prvom spustení samo prevedie na mozog 1 (cloud) + mozog 2 (lokálna Ollama, zapnutá). Panel **Systém** v HUD ukazuje, ktorý mozog práve odpovedal (napr. „Mozog: OpenRouter · Super VL“). Zmeny platia živo bez reštartu.
+- **Vision model:** v AI a pripojení si zvolíš poskytovateľa a model, ktorým Pilot a čítanie obrazovky vidia — ponúkajú sa len modely so vstupom pre obrázky (pri NVIDIA odporúčaný Super VL), kľúč sa berie z nastavení poskytovateľa a Test overí model aj s testovacím obrázkom. Prázdne pole = doterajšie správanie. Štartovací výpis potom ukazuje zvolený vision model.
+- **Klasický Pilot je späť:** jediný Pilot v HUD je opäť pôvodný **Režim Pilot**; vision Pilot PC je z rozhrania úplne odstránený (žiadne tlačidlo ani hlasový spúšťač). Klasický Pilot už nemá **žiadne** áno/nie potvrdenia — kroky rovno vykonáva, zastavíš ho len ty (Stop / dvojité Esc / pohyb myši). Pri zapnutej slovenčine sú jeho hlásenia a pokyn modelu po slovensky; samotné príkazové riadky modelu zostávajú v príkazovom jazyku Pilota.
+- **Všetci poskytovatelia vo výbere modelov:** zoznam nainštalovaných modelov v palete (Ctrl+K) už neukazuje len modely jedného poskytovateľa — pod zoznamom pribudli skupiny všetkých nakonfigurovaných poskytovateľov (OpenAI, OpenRouter zo živého katalógu, Google, Anthropic, Atlas Cloud, NVIDIA aj lokálna Ollama) v jednom vyhľadávateľnom zozname, každý model s odznakom poskytovateľa a odznakom Zadarmo/cenou. Poskytovateľ bez uloženého kľúča je sivý s poznámkou „Chýba kľúč“ (OpenRouter katalóg je verejný, ten vidíš vždy). Klik na model z iného poskytovateľa ho nastaví ako mozog (prvý v reťazi) cez tie isté nastavenia pripojenia a platí hneď; záložka **Stiahnuť** (Ollama) zostáva bez zmeny.
+- **Správy fungujú:** otázka na správy/novinky (po slovensky aj anglicky, aj s témou — napr. „najnovšie správy o Kube a USA“) ide rovno do webového vyhľadávania a odpoveď vzniká zo skutočných nájdených titulkov. Opravená je aj agentná slučka: keď model vyhľadávanie len ohlási textom namiesto volania nástroja, appka ho vykoná zaňho a výsledky mu vráti na zhrnutie. Keď vyhľadávanie nič nenájde, Ultron to povie na rovinu namiesto tichého zastavenia.

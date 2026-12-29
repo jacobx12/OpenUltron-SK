@@ -73,18 +73,46 @@ DOWN_FOR = (
 )
 
 
+def configured_vision() -> tuple[str, str, str] | None:
+    """The user's own vision pick (Settings → AI and connection: the
+    ULTRON_VISION_PROVIDER + ULTRON_VISION_CLOUD_MODEL pair), shaped like a
+    CLOUD entry — (base URL, key name, model) — or None when it isn't set.
+    The key is the provider's own, the one the brain settings already hold;
+    there is no second key for vision."""
+    provider = os.environ.get("ULTRON_VISION_PROVIDER", "").strip().lower()
+    model = os.environ.get("ULTRON_VISION_CLOUD_MODEL", "").strip()
+    if not provider or not model:
+        return None
+    from ultron.server.ultron_brain import PROVIDERS
+
+    if provider not in PROVIDERS:
+        return None
+    base, key_name, _default = PROVIDERS[provider]
+    if provider == "custom":
+        base = os.environ.get("ULTRON_API_BASE", "") or base
+    if not base:
+        return None
+    return base, key_name, model
+
+
 def look(
     image: str, question: str, prompt: str = "", local: bool = True, prefer: str = ""
 ) -> str:
     """What the camera shows, answering the question. Cloud first, then local.
     *prompt* replaces the webcam prompt (desktop pointing); *local* = False skips
-    the small local model, which can't point; *prefer* tries that model first."""
+    the small local model, which can't point; *prefer* tries that model first.
+    A vision model the user configured in Settings goes before the built-in
+    list; unset, the list rules exactly as it always did."""
     from ultron.server.cloud_router import _load_keys
 
     b64 = jpeg_b64(image)
     text = prompt or PROMPT.format(q=question.strip()[:400] or "What do you see?")
     keys = _load_keys()
-    for base, key_name, model in sorted(CLOUD, key=lambda c: prefer not in c[2]):
+    entries = sorted(CLOUD, key=lambda c: prefer not in c[2])
+    configured = configured_vision()
+    if configured is not None:
+        entries = [configured, *entries]
+    for base, key_name, model in entries:
         key = keys.get(key_name) or os.environ.get(key_name)
         if not key or time.time() - _DOWN.get(model, 0) < DOWN_FOR:
             continue

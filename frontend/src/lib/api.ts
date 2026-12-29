@@ -1246,12 +1246,31 @@ export interface ConnectionExtraKey {
   default_model: string;
 }
 
+export interface ConnectionBrain {
+  /** A provider name from ConnectionSettings.providers, "" for OmniRoute,
+   * or "local" for a local Ollama model — a brain like any other, which
+   * can be switched off or removed (there is no hard-wired fallback). */
+  provider: string;
+  model: string;
+  enabled: boolean;
+  /** The provider's own key state (empty for a local brain). */
+  key_set: boolean;
+  key_masked: string;
+  key_name: string;
+}
+
 export interface ConnectionSettings {
   provider: string;
   brain_model: string;
   api_base: string;
   providers: ConnectionProvider[];
   extra_keys: ConnectionExtraKey[];
+  /** The brain chain (1.3.0): 1–5 brains in priority order. */
+  brains: ConnectionBrain[];
+  /** The vision model pick: a provider + a model that takes images; the
+   * key is that provider's own. Empty provider = not set (the built-in
+   * vision list and the local model rule, as before). */
+  vision: { provider: string; model: string };
   slovak: boolean;
   gmail_address: string;
   gmail_password_set: boolean;
@@ -1272,6 +1291,10 @@ export interface ConnectionSave {
   atlascloud_api_key?: string | null;
   brain_model?: string;
   api_base?: string;
+  /** The whole brain chain, in order (1.3.0). */
+  brains?: Array<{ provider: string; model: string; enabled: boolean }>;
+  vision_provider?: string;
+  vision_model?: string;
   slovak?: boolean;
   gmail_address?: string;
   gmail_app_password?: string | null;
@@ -1317,6 +1340,8 @@ export async function testConnectionKey(test: {
   provider: string;
   api_key?: string;
   model?: string;
+  /** Probe with a small test picture as well (a vision model pick). */
+  vision?: boolean;
 }): Promise<ConnectionTestResult> {
   const res = await apiFetch(`/v1/settings/connection/test`, {
     method: 'POST',
@@ -1332,6 +1357,10 @@ export interface ConnectionModel {
   name: string;
   free: boolean;
   price_label: string;
+  /** Whether the model takes images: true/false when the catalog says,
+   * null (or absent, for client-built entries) when it doesn't — the
+   * vision picker then keeps the model rather than guessing. */
+  vision?: boolean | null;
 }
 
 export interface ConnectionModels {

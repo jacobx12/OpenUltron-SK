@@ -396,3 +396,191 @@ def test_claude_test_probes_the_model_with_a_message(client, monkeypatch):
     assert seen["json"]["model"] == "claude-haiku-5-5"
     assert seen["json"]["max_tokens"] == 1
     assert seen["headers"]["x-api-key"] == "sk-ant-x"
+
+
+# -- the brain chain (1.3.0) ----------------------------------------------
+
+
+def test_state_shows_the_migrated_chain_when_none_is_stored(client):
+    first_run.write_keys(
+        {"ULTRON_PROVIDER": "openrouter",
+         "ULTRON_BRAIN_MODEL": "nvidia/nemotron-3.5-super-vl:free",
+         "OMNIROUTE_LOCAL_FALLBACK": "qwen3.5:4b",
+         "OPENROUTER_API_KEY": SECRET}
+    )
+    body = client.get("/v1/settings/connection").json()
+    brains = body["brains"]
+    assert [b["provider"] for b in brains] == ["openrouter", "local"]
+    assert brains[0]["model"] == "nvidia/nemotron-3.5-super-vl:free"
+    assert brains[0]["enabled"] is True and brains[1]["enabled"] is True
+    assert brains[0]["key_set"] is True  # the provider's key, shown masked
+    assert brains[0]["key_masked"] == "...CRET"
+    assert SECRET not in str(brains)
+    assert body["vision"] == {"provider": "", "model": ""}
+
+
+def test_brains_save_roundtrip_and_legacy_keys_follow(client):
+    r = client.post(
+        "/v1/settings/connection",
+        json={"brains": [
+            {"provider": "nvidia",
+             "model": "nvidia/nemotron-3.5-super-vl-120b-a12b", "enabled": True},
+            {"provider": "local", "model": "qwen3.5:4b", "enabled": False},
+            {"provider": "openrouter",
+             "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+             "enabled": True},
+        ]},
+    )
+    assert r.status_code == 200
+    saved = first_run.read_keys()
+    import json as _json
+
+    slots = _json.loads(saved["ULTRON_BRAINS"])
+    assert [s["provider"] for s in slots] == ["nvidia", "local", "openrouter"]
+    assert slots[1]["enabled"] is False
+    # The legacy single-brain keys follow the chain's first slots, so the
+    # parts of the app that still read them see the same setup.
+    assert saved["ULTRON_PROVIDER"] == "nvidia"
+    assert saved["ULTRON_BRAIN_MODEL"] == "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    assert saved["OMNIROUTE_LOCAL_FALLBACK"] == "qwen3.5:4b"
+    body = client.get("/v1/settings/connection").json()
+    assert [b["provider"] for b in body["brains"]] == [
+        "nvidia", "local", "openrouter",
+    ]
+
+
+def test_brains_save_rejects_too_many_and_unknown_providers(client):
+    r = client.post(
+        "/v1/settings/connection",
+        json={"brains": [
+            {"provider": "nvidia", "model": "m", "enabled": True},
+        ] * 6},
+    )
+    assert r.status_code == 422
+    r = client.post(
+        "/v1/settings/connection",
+        json={"brains": [{"provider": "bogus", "model": "m", "enabled": True}]},
+    )
+    assert r.status_code == 422
+
+
+def test_local_brain_test_checks_ollama_and_the_model(client, monkeypatch):
+    monkeypatch.setattr(
+        first_run,
+        "ollama_list",
+        lambda url=None: [
+            first_run.LocalModel("qwen3.5:4b", 4.0, True),
+            first_run.LocalModel("llama3.2:3b", 2.0, False),
+        ],
+    )
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "local", "model": "qwen3.5:4b"},
+    )
+    body = r.json()
+    assert body["ok"] is True and body["model"] == "qwen3.5:4b"
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "local", "model": "not-pulled:1b"},
+    )
+    assert r.json()["ok"] is False
+    monkeypatch.setattr(first_run, "ollama_list", lambda url=None: None)
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "local", "model": "qwen3.5:4b"},
+    )
+    assert r.json()["ok"] is False  # Ollama itself is not answering
+
+
+# -- the vision model setting (1.3.0) --------------------------------------
+
+
+def test_vision_setting_saves_and_loads(client):
+    r = client.post(
+        "/v1/settings/connection",
+        json={"vision_provider": "nvidia",
+              "vision_model": "nvidia/nemotron-3.5-super-vl-120b-a12b"},
+    )
+    assert r.status_code == 200
+    saved = first_run.read_keys()
+    assert saved["ULTRON_VISION_PROVIDER"] == "nvidia"
+    assert saved["ULTRON_VISION_CLOUD_MODEL"] == (
+        "nvidia/nemotron-3.5-super-vl-120b-a12b"
+    )
+    body = client.get("/v1/settings/connection").json()
+    assert body["vision"] == {
+        "provider": "nvidia",
+        "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+    }
+    r = client.post(
+        "/v1/settings/connection",
+        json={"vision_provider": "bogus", "vision_model": "m"},
+    )
+    assert r.status_code == 422
+
+
+def test_vision_test_sends_a_real_picture(client, monkeypatch):
+    seen = {}
+
+    class R:
+        is_success = True
+        status_code = 200
+
+    def fake_post(url, headers=None, json=None, timeout=None):
+        seen.update(url=url, headers=headers, json=json)
+        return R()
+
+    monkeypatch.setattr(cr.httpx, "post", fake_post)
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "nvidia", "api_key": SECRET,
+              "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+              "vision": True},
+    )
+    assert r.json()["ok"] is True
+    parts = seen["json"]["messages"][0]["content"]
+    assert any(
+        p.get("type") == "image_url"
+        and p["image_url"]["url"].startswith("data:image/jpeg;base64,")
+        for p in parts
+    )  # the probe really carries the test picture
+
+    class Refused:
+        is_success = False
+        status_code = 401
+
+    monkeypatch.setattr(cr.httpx, "post", lambda *a, **k: Refused())
+    r = client.post(
+        "/v1/settings/connection/test",
+        json={"provider": "nvidia", "api_key": SECRET,
+              "model": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+              "vision": True},
+    )
+    assert r.json()["ok"] is False
+
+
+def test_catalog_marks_which_models_see_images(client, monkeypatch):
+    body = client.get(
+        "/v1/settings/connection/models", params={"provider": "nvidia"}
+    ).json()
+    by_id = {m["id"]: m for m in body["models"]}
+    assert by_id["nvidia/nemotron-3.5-super-vl-120b-a12b"]["vision"] is True
+    assert by_id["nvidia/nemotron-3.5-lightning-30b-a3b"]["vision"] is False
+
+    payload = {"data": [{
+        "id": "acme/seer:free", "name": "Seer",
+        "architecture": {"input_modalities": ["text", "image"]},
+        "pricing": {"prompt": "0", "completion": "0"},
+    }, {
+        "id": "acme/blind:free", "name": "Blind",
+        "architecture": {"input_modalities": ["text"]},
+        "pricing": {"prompt": "0", "completion": "0"},
+    }]}
+    monkeypatch.setattr(cr, "_get_json", _fake_get_json(payload))
+    monkeypatch.setattr(cr, "_or_cache", {"at": 0.0, "models": []})
+    body = client.get(
+        "/v1/settings/connection/models", params={"provider": "openrouter"}
+    ).json()
+    by_id = {m["id"]: m for m in body["models"]}
+    assert by_id["acme/seer:free"]["vision"] is True
+    assert by_id["acme/blind:free"]["vision"] is False

@@ -1,8 +1,22 @@
 import { useEffect, useState } from 'react';
+import { ChevronDown, ChevronUp, Plus, Trash2 } from 'lucide-react';
 import { isSlovakUi, tr } from '../lib/ui';
 import { SecretInput } from './SecretInput';
 import { ModelPicker } from './ModelPicker';
 import { formatProbeMs } from '../lib/cloudModels';
+import {
+  LOCAL_PROVIDER,
+  MAX_BRAINS,
+  addBrain,
+  canAddBrain,
+  moveBrain,
+  removeBrain,
+  setBrainEnabled,
+  setBrainModel,
+  setBrainProvider,
+  visionModels,
+  type BrainSlot,
+} from '../lib/brains';
 import {
   getConnectionModels,
   getConnectionSettings,
@@ -16,11 +30,15 @@ import {
 } from '../lib/api';
 
 /**
- * The graphical setup: provider, key (with a real Test), model, the Slovak
- * switch, Gmail and the Ollama fallback — saved by the server into the same
- * cloud-keys.env the console setup writes. Keys come back from the server
- * masked only; a typed key goes to the local server and, for Test, to the
- * chosen provider, nowhere else.
+ * The graphical setup: the brain chain (1–5 brains in priority order, each
+ * a provider + model with its key and a real Test; a local Ollama model is
+ * a brain like any other and can be switched off or removed), the vision
+ * model pick, the Slovak switch, Gmail and the local screen-reading model
+ * — saved by the server into the same cloud-keys.env the console setup
+ * writes. Keys come back from the server masked only; a typed key goes to
+ * the local server and, for Test, to the chosen provider, nowhere else.
+ * Every save applies live: the running brain reads the chain from the
+ * environment on each question.
  */
 
 const PROVIDER_LABELS: Record<string, string> = {
@@ -37,6 +55,11 @@ const PROVIDER_LABELS: Record<string, string> = {
 const inputCls = 'text-sm px-3 py-1.5 rounded-lg outline-none w-56';
 const inputStyle = {
   background: 'var(--color-bg-secondary)',
+  color: 'var(--color-text)',
+  border: '1px solid var(--color-border)',
+} as const;
+const btnStyle = {
+  background: 'var(--color-bg-tertiary)',
   color: 'var(--color-text)',
   border: '1px solid var(--color-border)',
 } as const;
@@ -73,39 +96,67 @@ function Row({
   );
 }
 
+function TestResultLine({ result }: { result: ConnectionTestResult }) {
+  return (
+    <div
+      className="text-xs py-1"
+      style={{
+        color:
+          result.ok === true
+            ? 'var(--color-success)'
+            : result.ok === false
+              ? 'var(--color-error)'
+              : 'var(--color-text-tertiary)',
+      }}
+    >
+      {tr(result.detail)}
+      {result.model && <> · {result.model}</>}
+      {result.ms > 0 && <> · {formatProbeMs(result.ms, isSlovakUi())}</>}
+    </div>
+  );
+}
+
+type Catalog = { source: 'live' | 'known' | 'none'; models: ConnectionModel[] };
+
 export function AiConnectionSettings() {
   const [state, setState] = useState<ConnectionSettings | null>(null);
   const [loadError, setLoadError] = useState('');
-  const [provider, setProvider] = useState('');
-  const [keyInput, setKeyInput] = useState('');
-  const [model, setModel] = useState('');
+  const [brains, setBrains] = useState<BrainSlot[]>([]);
+  const [keyInputs, setKeyInputs] = useState<Record<string, string>>({});
+  const [keyVisible, setKeyVisible] = useState<Record<string, boolean>>({});
   const [apiBase, setApiBase] = useState('');
+  const [visionProvider, setVisionProvider] = useState('');
+  const [visionModelPick, setVisionModelPick] = useState('');
   const [slovak, setSlovak] = useState(false);
   const [gmailAddress, setGmailAddress] = useState('');
   const [gmailPassword, setGmailPassword] = useState('');
-  const [fallback, setFallback] = useState('');
-  const [visionModel, setVisionModel] = useState('');
-  const [testResult, setTestResult] = useState<ConnectionTestResult | null>(null);
-  const [testing, setTesting] = useState(false);
-  const [catalog, setCatalog] = useState<{
-    source: 'live' | 'known' | 'none';
-    models: ConnectionModel[];
-  } | null>(null);
-  const [saveMsg, setSaveMsg] = useState('');
-  const [showKey, setShowKey] = useState(false);
   const [showGmailPassword, setShowGmailPassword] = useState(false);
+  const [localVisionModel, setLocalVisionModel] = useState('');
+  const [catalogs, setCatalogs] = useState<Record<string, Catalog>>({});
+  const [testResults, setTestResults] = useState<
+    Record<string, ConnectionTestResult | null>
+  >({});
+  const [testingKey, setTestingKey] = useState('');
+  const [saveMsg, setSaveMsg] = useState('');
 
   const fill = (s: ConnectionSettings) => {
     setState(s);
-    setProvider(s.provider);
-    setKeyInput('');
-    setModel(s.brain_model);
+    setBrains(
+      (s.brains ?? []).map((b) => ({
+        provider: b.provider,
+        model: b.model,
+        enabled: b.enabled,
+      })),
+    );
+    setKeyInputs({});
+    setTestResults({});
     setApiBase(s.api_base);
+    setVisionProvider(s.vision?.provider ?? '');
+    setVisionModelPick(s.vision?.model ?? '');
     setSlovak(s.slovak);
     setGmailAddress(s.gmail_address);
     setGmailPassword('');
-    setFallback(s.ollama.fallback);
-    setVisionModel(s.ollama.vision_model);
+    setLocalVisionModel(s.ollama.vision_model);
   };
 
   useEffect(() => {
@@ -114,25 +165,37 @@ export function AiConnectionSettings() {
       .catch((e: any) => setLoadError(e?.message || tr('Failed to load')));
   }, []);
 
-  // The chosen provider's model catalog for the picker. A failure simply
-  // leaves the picker on its text-field fallback — never an error state.
+  // The model catalogs for every provider the chain or the vision pick
+  // names. A failure simply leaves that picker on its text-field fallback
+  // — never an error state.
   useEffect(() => {
-    if (!provider) {
-      setCatalog(null);
-      return;
-    }
     let cancelled = false;
-    getConnectionModels(provider)
-      .then((c) => {
-        if (!cancelled) setCatalog({ source: c.source, models: c.models });
-      })
-      .catch(() => {
-        if (!cancelled) setCatalog({ source: 'none', models: [] });
-      });
+    const wanted = Array.from(
+      new Set([...brains.map((b) => b.provider), visionProvider]),
+    ).filter((p) => p && p !== LOCAL_PROVIDER && catalogs[p] === undefined);
+    for (const p of wanted) {
+      getConnectionModels(p)
+        .then((c) => {
+          if (!cancelled) {
+            setCatalogs((prev) => ({
+              ...prev,
+              [p]: { source: c.source, models: c.models },
+            }));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setCatalogs((prev) => ({
+              ...prev,
+              [p]: { source: 'none', models: [] },
+            }));
+          }
+        });
+    }
     return () => {
       cancelled = true;
     };
-  }, [provider]);
+  }, [brains, visionProvider, catalogs]);
 
   if (loadError) {
     return (
@@ -149,64 +212,106 @@ export function AiConnectionSettings() {
     );
   }
 
-  const current: ConnectionProvider | undefined = state.providers.find(
-    (p) => p.name === provider,
-  );
-  const isLightning = provider === 'nvidia' && model.toLowerCase().includes('lightning');
+  const providerInfo = (name: string): ConnectionProvider | undefined =>
+    state.providers.find((p) => p.name === name);
 
-  const pickProvider = (name: string) => {
-    setProvider(name);
-    setTestResult(null);
-    setSaveMsg('');
-    const p = state.providers.find((x) => x.name === name);
-    if (p) setModel(p.recommended_model);
+  const defaultModelFor = (name: string): string => {
+    if (name === LOCAL_PROVIDER) {
+      return state.ollama.fallback || state.ollama.models[0]?.name || '';
+    }
+    if (!name) return '';
+    return providerInfo(name)?.recommended_model ?? '';
   };
 
-  const runTest = async () => {
-    if (!provider) return;
-    setTesting(true);
-    setTestResult(null);
+  const pickSlotProvider = (i: number, name: string) => {
+    setBrains((prev) => setBrainProvider(prev, i, name, defaultModelFor(name)));
+    setSaveMsg('');
+  };
+
+  const runTest = async (
+    key: string,
+    test: Parameters<typeof testConnectionKey>[0],
+  ) => {
+    setTestingKey(key);
+    setTestResults((prev) => ({ ...prev, [key]: null }));
     try {
-      // One honest probe serves both Tests (at the key and at the model):
-      // a real minimal message to the selected model with the typed-or-
-      // saved key, so "the key works" means it works with this model.
-      const r = await testConnectionKey({
-        provider,
-        api_key: keyInput.trim() ? keyInput.trim() : undefined,
-        model: model.trim() || undefined,
-      });
-      setTestResult(r);
+      const r = await testConnectionKey(test);
+      setTestResults((prev) => ({ ...prev, [key]: r }));
     } catch (e: any) {
-      setTestResult({
-        ok: null,
-        detail: e?.message || 'Failed to test the key',
-        model: '',
-        ms: 0,
-      });
+      setTestResults((prev) => ({
+        ...prev,
+        [key]: {
+          ok: null,
+          detail: e?.message || 'Failed to test the key',
+          model: '',
+          ms: 0,
+        },
+      }));
     } finally {
-      setTesting(false);
+      setTestingKey('');
     }
+  };
+
+  const runSlotTest = (i: number) => {
+    const slot = brains[i];
+    if (slot.provider === LOCAL_PROVIDER) {
+      void runTest(`slot-${i}`, {
+        provider: LOCAL_PROVIDER,
+        model: slot.model || undefined,
+      });
+    } else if (slot.provider) {
+      void runTest(`slot-${i}`, {
+        provider: slot.provider,
+        api_key: keyInputs[slot.provider]?.trim() || undefined,
+        model: slot.model.trim() || undefined,
+      });
+    }
+  };
+
+  const runVisionTest = () => {
+    if (!visionProvider) return;
+    void runTest('vision', {
+      provider: visionProvider,
+      api_key: keyInputs[visionProvider]?.trim() || undefined,
+      model: visionModelPick.trim() || undefined,
+      vision: true,
+    });
   };
 
   const save = async () => {
     setSaveMsg('');
     try {
+      // Keys are filed per provider (the store is per provider, shared by
+      // every slot that names it) before the chain itself is saved.
+      for (const [name, key] of Object.entries(keyInputs)) {
+        if (key.trim()) {
+          await saveConnectionSettings({
+            api_key_provider: name,
+            api_key: key.trim(),
+          });
+        }
+      }
       const next = await saveConnectionSettings({
-        provider,
-        api_key: keyInput.trim() ? keyInput.trim() : null,
-        brain_model: model.trim(),
-        api_base: provider === 'custom' ? apiBase.trim() : undefined,
+        brains: brains.map((b) => ({
+          provider: b.provider,
+          model: b.model.trim(),
+          enabled: b.enabled,
+        })),
+        vision_provider: visionProvider,
+        vision_model: visionModelPick.trim(),
+        api_base: brains.some((b) => b.provider === 'custom')
+          ? apiBase.trim()
+          : undefined,
         slovak,
         gmail_address: gmailAddress.trim(),
         gmail_app_password: gmailPassword.trim() ? gmailPassword.trim() : null,
-        ollama_fallback: fallback,
-        ollama_vision_model: visionModel,
+        ollama_vision_model: localVisionModel,
       });
       fill(next);
-      // The brain reads provider, model and key from the environment on
-      // every request, so the save is already live there; the reload only
-      // rebuilds the command palette's cloud engine. Best-effort: its
-      // failure must not fail a save that already took effect.
+      // The brain reads the chain from the environment on every request,
+      // so the save is already live there; the reload only rebuilds the
+      // command palette's cloud engine. Best-effort: its failure must not
+      // fail a save that already took effect.
       await reloadCloudEngine();
       setSaveMsg(
         next.restart_needed_for?.includes('voice')
@@ -220,120 +325,309 @@ export function AiConnectionSettings() {
     }
   };
 
+  const testButton = (key: string, onClick: () => void) => (
+    <button
+      onClick={onClick}
+      disabled={testingKey === key}
+      className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
+      style={btnStyle}
+    >
+      {testingKey === key ? tr('Checking...') : tr('Test')}
+    </button>
+  );
+
   return (
     <div>
-      <Row label={tr('AI provider')} description={tr('Which AI Ultron thinks with')}>
+      <div
+        className="text-xs pt-1 pb-2"
+        style={{ color: 'var(--color-text-tertiary)' }}
+      >
+        {tr(
+          'Ultron asks the switched-on brains in order; when one fails, the next one answers. A local Ollama model is a brain like any other — it can be switched off or removed.',
+        )}
+      </div>
+
+      {brains.map((slot, i) => {
+        const info =
+          slot.provider && slot.provider !== LOCAL_PROVIDER
+            ? providerInfo(slot.provider)
+            : undefined;
+        const catalog = slot.provider ? catalogs[slot.provider] : undefined;
+        const isLightning =
+          slot.provider === 'nvidia' &&
+          slot.model.toLowerCase().includes('lightning');
+        return (
+          <div
+            key={i}
+            className="py-2"
+            style={{ borderBottom: '1px solid var(--color-border-subtle)' }}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span
+                className="text-sm font-medium"
+                style={{ color: 'var(--color-text)' }}
+              >
+                {tr('Brain')} {i + 1}
+              </span>
+              <span className="flex items-center gap-1">
+                <button
+                  onClick={() => setBrains((prev) => moveBrain(prev, i, -1))}
+                  disabled={i === 0}
+                  className="p-1.5 rounded-lg outline-none cursor-pointer disabled:opacity-40"
+                  style={btnStyle}
+                  aria-label={tr('Move up')}
+                  title={tr('Move up')}
+                >
+                  <ChevronUp size={14} />
+                </button>
+                <button
+                  onClick={() => setBrains((prev) => moveBrain(prev, i, 1))}
+                  disabled={i === brains.length - 1}
+                  className="p-1.5 rounded-lg outline-none cursor-pointer disabled:opacity-40"
+                  style={btnStyle}
+                  aria-label={tr('Move down')}
+                  title={tr('Move down')}
+                >
+                  <ChevronDown size={14} />
+                </button>
+                <button
+                  onClick={() => setBrains((prev) => removeBrain(prev, i))}
+                  className="p-1.5 rounded-lg outline-none cursor-pointer"
+                  style={btnStyle}
+                  aria-label={tr('Remove brain')}
+                  title={tr('Remove brain')}
+                >
+                  <Trash2 size={14} />
+                </button>
+                <button
+                  onClick={() =>
+                    setBrains((prev) => setBrainEnabled(prev, i, !slot.enabled))
+                  }
+                  className="relative w-11 h-6 rounded-full transition-colors cursor-pointer ml-1"
+                  style={{
+                    background: slot.enabled
+                      ? 'var(--color-accent)'
+                      : 'var(--color-bg-tertiary)',
+                  }}
+                  aria-pressed={slot.enabled}
+                  aria-label={tr('Brain on/off')}
+                >
+                  <span
+                    className="absolute top-0.5 left-0.5 w-5 h-5 rounded-full bg-white"
+                    style={{
+                      transform: slot.enabled
+                        ? 'translateX(20px)'
+                        : 'translateX(0)',
+                      boxShadow: '0 1px 3px rgba(0,0,0,0.2)',
+                    }}
+                  />
+                </button>
+              </span>
+            </div>
+
+            <Row
+              label={tr('AI provider')}
+              description={tr('Which AI this brain thinks with')}
+            >
+              <select
+                value={slot.provider}
+                onChange={(e) => pickSlotProvider(i, e.target.value)}
+                className={inputCls}
+                style={inputStyle}
+                aria-label={`${tr('AI provider')} ${i + 1}`}
+              >
+                <option value="">OmniRoute</option>
+                {state.providers.map((p) => (
+                  <option key={p.name} value={p.name}>
+                    {PROVIDER_LABELS[p.name] || p.name}
+                  </option>
+                ))}
+                <option value={LOCAL_PROVIDER}>{tr('Local — Ollama')}</option>
+              </select>
+            </Row>
+
+            {slot.provider === 'custom' && (
+              <Row label={tr('Service URL')} description={tr('Ending in /v1')}>
+                <input
+                  type="text"
+                  value={apiBase}
+                  onChange={(e) => setApiBase(e.target.value)}
+                  placeholder="https://api.groq.com/openai/v1"
+                  className={inputCls}
+                  style={inputStyle}
+                />
+              </Row>
+            )}
+
+            {info && (
+              <Row
+                label={tr('API key')}
+                description={
+                  info.key_set
+                    ? `${tr('Saved')}: ${info.key_masked}`
+                    : tr('Not set yet')
+                }
+              >
+                <SecretInput
+                  value={keyInputs[slot.provider] ?? ''}
+                  onChange={(v) => {
+                    setKeyInputs((prev) => ({ ...prev, [slot.provider]: v }));
+                    setTestResults((prev) => ({ ...prev, [`slot-${i}`]: null }));
+                  }}
+                  visible={!!keyVisible[slot.provider]}
+                  onToggleVisible={() =>
+                    setKeyVisible((prev) => ({
+                      ...prev,
+                      [slot.provider]: !prev[slot.provider],
+                    }))
+                  }
+                  placeholder={
+                    info.key_set ? tr('Type to replace it') : info.key_name
+                  }
+                  className={inputCls}
+                  style={inputStyle}
+                />
+              </Row>
+            )}
+
+            <Row
+              label={tr('Model')}
+              description={
+                slot.provider === LOCAL_PROVIDER
+                  ? state.ollama.reachable
+                    ? tr('A model on this PC')
+                    : tr('Ollama is not running')
+                  : tr('Empty = the provider default')
+              }
+            >
+              {slot.provider === LOCAL_PROVIDER ? (
+                <select
+                  value={slot.model}
+                  onChange={(e) =>
+                    setBrains((prev) => setBrainModel(prev, i, e.target.value))
+                  }
+                  className={inputCls}
+                  style={inputStyle}
+                  disabled={!state.ollama.reachable}
+                  aria-label={`${tr('Model')} ${i + 1}`}
+                >
+                  <option value="">{tr('Default')}</option>
+                  {state.ollama.models.map((m) => (
+                    <option key={m.name} value={m.name}>
+                      {m.name} ({m.size_gb} GB)
+                    </option>
+                  ))}
+                </select>
+              ) : slot.provider ? (
+                <ModelPicker
+                  models={catalog?.models ?? null}
+                  source={catalog?.source ?? 'none'}
+                  value={slot.model}
+                  onChange={(v) => {
+                    setBrains((prev) => setBrainModel(prev, i, v));
+                    setTestResults((prev) => ({ ...prev, [`slot-${i}`]: null }));
+                  }}
+                  placeholder={info?.recommended_model || ''}
+                />
+              ) : (
+                <input
+                  type="text"
+                  value={slot.model}
+                  onChange={(e) =>
+                    setBrains((prev) => setBrainModel(prev, i, e.target.value))
+                  }
+                  placeholder={tr('Default')}
+                  className={inputCls}
+                  style={inputStyle}
+                  aria-label={`${tr('Model')} ${i + 1}`}
+                />
+              )}
+              {(slot.provider === LOCAL_PROVIDER || slot.provider) &&
+                testButton(`slot-${i}`, () => runSlotTest(i))}
+            </Row>
+            {testResults[`slot-${i}`] && (
+              <TestResultLine result={testResults[`slot-${i}`]!} />
+            )}
+            {isLightning && (
+              <div
+                className="text-xs py-1"
+                style={{ color: 'var(--color-text-tertiary)' }}
+              >
+                {tr('Note: Lightning often answers with empty text. The Super VL model above works better.')}
+              </div>
+            )}
+          </div>
+        );
+      })}
+
+      <div className="py-3">
+        <button
+          onClick={() =>
+            setBrains((prev) =>
+              addBrain(
+                prev,
+                state.providers[0]?.name ?? '',
+                defaultModelFor(state.providers[0]?.name ?? ''),
+              ),
+            )
+          }
+          disabled={!canAddBrain(brains)}
+          className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer disabled:opacity-40 flex items-center gap-1.5"
+          style={btnStyle}
+        >
+          <Plus size={14} />
+          {tr('Add a brain')}
+          {brains.length >= MAX_BRAINS && <> ({tr('max')} {MAX_BRAINS})</>}
+        </button>
+      </div>
+
+      <Row
+        label={tr('Vision model')}
+        description={tr(
+          'The model Pilot and screen reading see with. Only models that take images are offered; the key is the provider\u2019s own, set with its brain above.',
+        )}
+      >
         <select
-          value={provider}
-          onChange={(e) => pickProvider(e.target.value)}
+          value={visionProvider}
+          onChange={(e) => {
+            const name = e.target.value;
+            setVisionProvider(name);
+            setVisionModelPick(name ? defaultModelFor(name) : '');
+            setTestResults((prev) => ({ ...prev, vision: null }));
+          }}
           className={inputCls}
           style={inputStyle}
+          aria-label={tr('Vision model')}
         >
-          <option value="">{tr('Local only (Ollama)')}</option>
+          <option value="">{tr('Not set (built-in list, then local)')}</option>
           {state.providers.map((p) => (
             <option key={p.name} value={p.name}>
               {PROVIDER_LABELS[p.name] || p.name}
             </option>
           ))}
         </select>
+        {visionProvider && (
+          <>
+            <ModelPicker
+              models={
+                catalogs[visionProvider]
+                  ? visionModels(catalogs[visionProvider].models)
+                  : null
+              }
+              source={catalogs[visionProvider]?.source ?? 'none'}
+              value={visionModelPick}
+              onChange={(v) => {
+                setVisionModelPick(v);
+                setTestResults((prev) => ({ ...prev, vision: null }));
+              }}
+              placeholder={providerInfo(visionProvider)?.recommended_model || ''}
+            />
+            {testButton('vision', runVisionTest)}
+          </>
+        )}
       </Row>
-
-      {provider === 'custom' && (
-        <Row label={tr('Service URL')} description={tr('Ending in /v1')}>
-          <input
-            type="text"
-            value={apiBase}
-            onChange={(e) => setApiBase(e.target.value)}
-            placeholder="https://api.groq.com/openai/v1"
-            className={inputCls}
-            style={inputStyle}
-          />
-        </Row>
-      )}
-
-      {provider && current && (
-        <Row
-          label={tr('API key')}
-          description={
-            current.key_set
-              ? `${tr('Saved')}: ${current.key_masked}`
-              : tr('Not set yet')
-          }
-        >
-          <SecretInput
-            value={keyInput}
-            onChange={(v) => {
-              setKeyInput(v);
-              setTestResult(null);
-            }}
-            visible={showKey}
-            onToggleVisible={() => setShowKey(!showKey)}
-            placeholder={current.key_set ? tr('Type to replace it') : current.key_name}
-            className={inputCls}
-            style={inputStyle}
-          />
-          <button
-            onClick={() => void runTest()}
-            disabled={testing}
-            className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
-            style={{
-              background: 'var(--color-bg-tertiary)',
-              color: 'var(--color-text)',
-              border: '1px solid var(--color-border)',
-            }}
-          >
-            {testing ? tr('Checking...') : tr('Test')}
-          </button>
-        </Row>
-      )}
-
-      {provider && (
-        <Row label={tr('Model')} description={tr('Empty = the provider default')}>
-          <ModelPicker
-            models={catalog?.models ?? null}
-            source={catalog?.source ?? 'none'}
-            value={model}
-            onChange={(v) => {
-              setModel(v);
-              setTestResult(null);
-            }}
-            placeholder={current?.recommended_model || ''}
-          />
-          <button
-            onClick={() => void runTest()}
-            disabled={testing}
-            className="text-sm px-3 py-1.5 rounded-lg outline-none cursor-pointer"
-            style={{
-              background: 'var(--color-bg-tertiary)',
-              color: 'var(--color-text)',
-              border: '1px solid var(--color-border)',
-            }}
-          >
-            {testing ? tr('Checking...') : tr('Test')}
-          </button>
-        </Row>
-      )}
-      {testResult && (
-        <div
-          className="text-xs py-1"
-          style={{
-            color:
-              testResult.ok === true
-                ? 'var(--color-success)'
-                : testResult.ok === false
-                  ? 'var(--color-error)'
-                  : 'var(--color-text-tertiary)',
-          }}
-        >
-          {tr(testResult.detail)}
-          {testResult.model && <> · {testResult.model}</>}
-          {testResult.ms > 0 && <> · {formatProbeMs(testResult.ms, isSlovakUi())}</>}
-        </div>
-      )}
-      {isLightning && (
-        <div className="text-xs py-1" style={{ color: 'var(--color-text-tertiary)' }}>
-          {tr('Note: Lightning often answers with empty text. The Super VL model above works better.')}
-        </div>
+      {testResults['vision'] && (
+        <TestResultLine result={testResults['vision']!} />
       )}
 
       <Row
@@ -385,33 +679,10 @@ export function AiConnectionSettings() {
         />
       </Row>
 
-      <Row
-        label={tr('Ollama fallback model')}
-        description={
-          state.ollama.reachable
-            ? tr('Answers when the cloud cannot be reached')
-            : tr('Ollama is not running')
-        }
-      >
+      <Row label={tr('Screen reading model')} description={tr('The local model that reads your screen when no vision model is set')}>
         <select
-          value={fallback}
-          onChange={(e) => setFallback(e.target.value)}
-          className={inputCls}
-          style={inputStyle}
-          disabled={!state.ollama.reachable}
-        >
-          <option value="">{tr('Default')}</option>
-          {state.ollama.models.map((m) => (
-            <option key={m.name} value={m.name}>
-              {m.name} ({m.size_gb} GB)
-            </option>
-          ))}
-        </select>
-      </Row>
-      <Row label={tr('Screen reading model')} description={tr('The model that reads your screen')}>
-        <select
-          value={visionModel}
-          onChange={(e) => setVisionModel(e.target.value)}
+          value={localVisionModel}
+          onChange={(e) => setLocalVisionModel(e.target.value)}
           className={inputCls}
           style={inputStyle}
           disabled={!state.ollama.reachable}

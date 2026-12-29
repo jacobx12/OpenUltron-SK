@@ -979,3 +979,24 @@ def test_model_summary_marks_what_is_not_configured():
     assert text.count("nenastavené") == 5  # model, fallback, vision, STT, voice
     empty = "\n".join(launcher.model_summary({}))
     assert "Mozog: nenastavené" in empty
+
+
+def test_model_summary_shows_the_chain_and_the_configured_vision():
+    keys = {
+        "ULTRON_BRAINS": (
+            '[{"provider": "openrouter", "model": "nvidia/nemotron-3.5-super-vl:free",'
+            ' "enabled": true},'
+            ' {"provider": "local", "model": "qwen3.5:4b", "enabled": false}]'
+        ),
+        "ULTRON_VISION_PROVIDER": "nvidia",
+        "ULTRON_VISION_CLOUD_MODEL": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        "ULTRON_VISION_MODEL": "qwen3.5:4b",
+    }
+    text = "\n".join(launcher.model_summary(keys))
+    # The chain as deployed: in order, the switched-off brain marked.
+    assert (
+        "openrouter · nvidia/nemotron-3.5-super-vl:free"
+        " → lokálne · qwen3.5:4b (vypnutý)"
+    ) in text
+    # The vision pick wins over the local screen-reading model.
+    assert "nvidia · nvidia/nemotron-3.5-super-vl-120b-a12b" in text
