@@ -1,0 +1,176 @@
+/**
+ * Instant phone commands, understood here without an AI: they work at once, offline and with no key.
+ * Each pattern must cover the whole sentence; anything longer goes to the AI or to Pilot.
+ * Adapted from Vikas Kashyap's Ultron phone app (mobile/src/phone/commands.ts). CommandPlugin.kt does them.
+ */
+import { invoke } from '@tauri-apps/api/core';
+import { brief } from './brief';
+
+export type Command = { action: string; text?: string; number?: number; hour?: number; minute?: number };
+
+/** "7", "7:30 am", "19:05", "noon": the next time the clock shows that. */
+export function nextClock(text: string, now: Date, morning = false): Date | null {
+  const t = text.trim().toLowerCase().replace(/(\d)\.(\d)/g, '$1:$2').replace(/\./g, '').replace(/\s*o'?clock/, '');
+  let h: number, mi = 0, half = '';
+  if (t === 'noon' || t === 'poludnie') h = 12;
+  else if (t === 'midnight' || t === 'polnoc') h = 0;
+  else {
+    const m = t.match(/^(\d{1,2})(?:[: ](\d{2}))?\s*(am|pm)?$/);
+    if (!m) return null;
+    h = Number(m[1]);
+    mi = Number(m[2] ?? 0);
+    half = m[3] ?? '';
+    if (h > 23 || mi > 59 || (half && (h < 1 || h > 12))) return null;
+    if (half) h = (h % 12) + (half === 'pm' ? 12 : 0);
+  }
+  // A bare "7" may mean the evening, whichever comes first; "wake me at 7" never does.
+  const vague = !half && h >= 1 && h <= 12 && t !== 'noon' && t !== 'poludnie' && !morning;
+  // Step by calendar day, never by 24 real hours: across a clock change that moves the time by an hour.
+  // Each candidate is built fresh from h:mi, so a skipped spring-forward hour does not drift.
+  for (let day = 0; day < 3; day++)
+    for (const hh of vague ? [h, h + 12] : [h]) {
+      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + day, hh, mi, 0, 0);
+      if (at > now) return at;
+    }
+  return null;
+}
+
+const UNIT: Record<string, number> = { s: 1, m: 60, h: 3600 };
+const WORDS: Record<string, number> = {
+  a: 1, an: 1, one: 1, two: 2, three: 3, five: 5, ten: 10, fifteen: 15, twenty: 20, thirty: 30,
+  // Slovak, with and without diacritics
+  jeden: 1, jedna: 1, jednu: 1, dva: 2, dve: 2, tri: 3, 'päť': 5, pat: 5, 'desať': 10, desat: 10,
+  'pätnásť': 15, patnast: 15, 'dvadsať': 20, dvadsat: 20, 'tridsať': 30, tridsat: 30,
+};
+const SPAN = String.raw`(\d{1,4}|an?|one|two|three|five|ten|fifteen|twenty|thirty|jeden|jedna|jednu|dva|dve|tri|päť|pat|desať|desat|pätnásť|patnast|dvadsať|dvadsat|tridsať|tridsat)\s*-?\s*(seconds?|secs?|minutes?|mins?|hours?|hrs?|sek[uú]nd\w*|sekund\w*|min[uú]t\w*|minut\w*|hod[ií]n\w*|hodin\w*)`;
+const seconds = (n: string, unit: string) => (WORDS[n.toLowerCase()] ?? Number(n)) * UNIT[unit[0].toLowerCase()];
+const CLOCK = String.raw`([\d:. ]+(?:[ap]\.?m\.?)?|noon|midnight|poludnie|polnoc)`;
+const NAME = String.raw`([\p{L}\p{M}\p{N} .'&+-]{1,40}?)(?: app)?`;
+const PIECE = String.raw`(?:(?:the|this|my) )?(?:song|track|music|video|playback|audio)`;
+
+const alarm = (at: Date | null, text = ''): Command | null =>
+  at && { action: 'alarm', hour: at.getHours(), minute: at.getMinutes(), text: text.trim() };
+// A reminder is an alarm or timer with your words on it: the clock app rings on time, also after a restart.
+// ponytail: so it reaches 24 hours ahead; later days need the calendar.
+const DAY = 24 * 3600_000;
+const remindIn = (what: string, s: number): Command => (s >= 1 && s * 1000 <= DAY ? { action: 'remindin', number: s, text: what.trim() } : { action: 'toofar' });
+function remindAt(what: string, clock: string, tomorrow: boolean, now: Date): Command | null {
+  // "tomorrow at 9" is its morning; read it from midnight.
+  const from = tomorrow ? new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, -1) : now;
+  const at = nextClock(clock, from, tomorrow);
+  if (!at) return null;
+  return at.getTime() - now.getTime() > DAY ? { action: 'toofar' } : { action: 'remindat', hour: at.getHours(), minute: at.getMinutes(), text: what.trim() };
+}
+const torch = (how: string): Command => ({ action: 'torch', number: /on|enable/i.test(how) ? 1 : 0 });
+const LIGHT = String.raw`(?:the |my )?(?:flash ?light|torch(?: ?light)?)`;
+
+/** Android settings pages, by what people call them. CommandPlugin.kt has the same names. */
+const PAGES: Record<string, string> = {
+  '': 'main', phone: 'main', wifi: 'wifi', 'wi-fi': 'wifi', bluetooth: 'bluetooth', display: 'display', screen: 'display', sound: 'sound',
+  volume: 'sound', battery: 'battery', storage: 'storage', apps: 'apps', app: 'apps', location: 'location', notification: 'notifications', notifications: 'notifications',
+  // Slovak page names, with and without diacritics
+  displej: 'display', displeja: 'display', obrazovka: 'display', obrazovky: 'display', zvuk: 'sound', zvuku: 'sound',
+  'hlasitosť': 'sound', hlasitost: 'sound', 'batéria': 'battery', bateria: 'battery', 'batérie': 'battery', baterie: 'battery',
+  'úložisko': 'storage', ulozisko: 'storage', 'úložiska': 'storage', uloziska: 'storage', 'aplikácie': 'apps', aplikacie: 'apps',
+  poloha: 'location', polohy: 'location', 'oznámenia': 'notifications', oznamenia: 'notifications',
+};
+
+type Rule = [string, (m: RegExpMatchArray, now: Date) => Command | null];
+const RULES: Rule[] = [
+  [`(?:pause|stop|halt)(?: playing)? ${PIECE}|pause|stop playing`, () => ({ action: 'pause' })],
+  [`(?:resume|continue|unpause)(?: playing)? ${PIECE}|play (?:some |the |my )?music`, () => ({ action: 'play' })],
+  ['(?:(?:play|skip to|go to) )?(?:the )?next (?:song|track|video)|skip (?:this |the )?(?:song|track|video)', () => ({ action: 'next' })],
+  ['(?:(?:play|go (?:back )?to) )?(?:the )?(?:previous|last) (?:song|track|video)', () => ({ action: 'previous' })],
+  ['(?:turn )?(?:the )?volume (up|down)|turn (up|down) (?:the )?volume|(?:make it |play it )?(louder|quieter)', (m) => ({ action: /up|louder/i.test(m[1] ?? m[2] ?? m[3]) ? 'louder' : 'quieter' })],
+  ['(?:set (?:the |my )?|turn (?:the |my )?)?volume (?:to |at )?(\\d{1,3})\\s*(?:%|percent)?', (m) => (Number(m[1]) <= 100 ? { action: 'volume', number: Number(m[1]) } : null)],
+  ['mute(?: (?:the )?(?:sound|volume|music|phone))?', () => ({ action: 'volume', number: 0 })],
+  [`(?:turn|switch) (on|off) ${LIGHT}|(enable|disable) ${LIGHT}|(?:turn |switch )?${LIGHT} (on|off)`, (m) => torch(m[1] ?? m[2] ?? m[3])],
+  [`(?:set|create|make) (?:an |my )?alarm (?:for |at )?${CLOCK}(?: (?:called|named|for|to) (.{1,60}))?`, (m, now) => alarm(nextClock(m[1], now), m[2])],
+  [`wake me(?: up)? at ${CLOCK}`, (m, now) => alarm(nextClock(m[1], now, true), 'Wake up')],
+  [
+    `(?:(?:set|start) (?:a |an )?)?(?:timer (?:for |of )?${SPAN}|${SPAN} timer)`,
+    (m) => {
+      const s = seconds(m[1] ?? m[3], m[2] ?? m[4]);
+      return s >= 1 && s <= 86400 ? { action: 'timer', number: s } : null;
+    },
+  ],
+  [`remind me (?:in|after) ${SPAN} (?:to|about|that) (.{2,100})`, (m) => remindIn(m[3], seconds(m[1], m[2]))],
+  [`remind me (?:to|about|that) (.{2,100}?) (?:in|after) ${SPAN}`, (m) => remindIn(m[1], seconds(m[2], m[3]))],
+  [`remind me (tomorrow )?at ${CLOCK}( tomorrow)? (?:to|about|that) (.{2,100})`, (m, now) => remindAt(m[4], m[2], !!(m[1] || m[3]), now)],
+  [`remind me (tomorrow )?(?:to|about|that) (.{2,100}?)( tomorrow)? at ${CLOCK}( tomorrow)?`, (m, now) => remindAt(m[2], m[4], !!(m[1] || m[3] || m[5]), now)],
+  ["what(?:'?s| is) (?:my |the )?battery(?: level| status| percentage)?|how much battery (?:do i have|is left)(?: left)?|(?:my )?battery (?:level|status|percentage)", () => ({ action: 'battery' })],
+  ['(?:open|show|go to) (?:the |my )?(?:([\\p{L}-]+) )?settings', (m) => {
+    const page = PAGES[(m[1] ?? '').toLowerCase()];
+    return page ? { action: 'settings', text: page } : null;
+  }],
+  // "for Pune" is a city; "in Hindi" and "in two sentences" say how, and that is for the AI.
+  [`(?:(?:give|read|tell) me |what(?:'?s| is) |start |read )?(?:(?:my|the|a|today'?s) )?(?:morning|daily) brief(?:ing)?(?: (?:for|in) (?!(?:english|hindi|hinglish|spanish|portuguese|german|french|russian|korean|chinese)$)(?!.*\\b(?:sentences?|words?|minutes?|seconds?|short|detail|my|me|the|today|tomorrow)\\b)([\\p{L}\\p{M} .'-]{2,50}))?|brief me`, (m) => ({ action: 'brief', text: (m[1] ?? '').trim() })],
+  // A number only: names need the contacts permission, which comes later.
+  ['(?:call|dial|phone) (\\+?[\\d ()-]{3,20})', (m) => ({ action: 'call', text: m[1].replace(/[^\d+]/g, '') })],
+  ['play (?!(?:me |a |an |the |some |any |my )*(?:games?|quiz|chess|cards|trivia|music|songs?|videos?|something|anything|along|with|it|that|this|them|one|store)$)(?!.*\\b(?:game|quiz|chess|with me|and then)\\b)(.{2,80})', (m) => {
+    const what = m[1].replace(/^(?:me )?(?:(?:a|the|this|some) )?(?:(?:song|track|video)s? (?:called|named|of|by) )?/i, '').trim();
+    const on = what.match(/^(.{2,}) (?:on|in|with) (youtube|spotify)$/i);
+    return what.split(/\s+/).length > 10 ? null : { action: 'playthis', text: on ? on[1] : what };
+  }],
+
+  // Slovak, additive beside the English rules, with or without diacritics.
+  ['(?:pauza|pozastav(?: hudbu| pesni[čc]ku| skladbu)?|zastav hudbu|stop hudbu|pauzni)', () => ({ action: 'pause' })],
+  ['(?:pokra[čc]uj(?: v hudbe| v prehr[aá]van[ií])?|hraj hudbu|pusti hudbu|prehr[aá]vaj(?: hudbu)?)', () => ({ action: 'play' })],
+  ['(?:[ďd]al[šs]ia|[ďd]al[šs]iu|nasleduj[uú]ca|nasleduj[uú]cu)(?: pesni[čc]ka| pesni[čc]ku| skladba| skladbu)?|presko[čc](?: pesni[čc]ku| skladbu)?', () => ({ action: 'next' })],
+  ['(?:predch[aá]dzaj[uú]ca|predch[aá]dzaj[uú]cu|predo[šs]l[aá]|predo[šs]l[uú])(?: pesni[čc]ka| pesni[čc]ku| skladba| skladbu)?', () => ({ action: 'previous' })],
+  ['(hlasnej[šs]ie|tich[šs]ie)|(?:zv[yý][šs]|zn[ií][žz]) hlasitos[ťt]|hlasitos[ťt] (hore|dole)', (m) => ({ action: /hlasnej|zv|hore/i.test(m[1] ?? m[0]) ? 'louder' : 'quieter' })],
+  ['(?:nastav )?(?:hlasitos[ťt]|hlasitost)(?: na)? (\\d{1,3})\\s*(?:%|percent)?', (m) => (Number(m[1]) <= 100 ? { action: 'volume', number: Number(m[1]) } : null)],
+  ['(?:st[ií][šs](?: zvuk| hudbu)?|vypni zvuk)', () => ({ action: 'volume', number: 0 })],
+  ['(zapni|zapn[uú][ťt]|zapnite|vypni|vypn[uú][ťt]|vypnite) (?:baterku|baterka|svetlo)|(?:baterku|baterka|svetlo) (zapni|vypni)', (m) => ({ action: 'torch', number: /zap/i.test(m[1] ?? m[2]) ? 1 : 0 })],
+  [`(?:nastav |vytvor )?(?:bud[ií]k|alarm)(?: na| o)? ${CLOCK}(?: (?:s n[aá]zvom|nazvan[yý]|na) (.{1,60}))?`, (m, now) => alarm(nextClock(m[1], now), m[2])],
+  [`zobu[ďd] ma(?: o| na)? ${CLOCK}`, (m, now) => alarm(nextClock(m[1], now, true), 'Wake up')],
+  [
+    `(?:(?:nastav|spusti|zapni) )?(?:[čc]asova[čc](?: na| o)? ${SPAN}|${SPAN} [čc]asova[čc])`,
+    (m) => {
+      const s = seconds(m[1] ?? m[3], m[2] ?? m[4]);
+      return s >= 1 && s <= 86400 ? { action: 'timer', number: s } : null;
+    },
+  ],
+  [`pripome[ňn] mi (?:o|za) ${SPAN} (?:aby som |[žz]e )?(.{2,100})`, (m) => remindIn(m[3], seconds(m[1], m[2]))],
+  [`pripome[ňn] mi (?:aby som |[žz]e )?(.{2,100}?) (?:o|za) ${SPAN}`, (m) => remindIn(m[1], seconds(m[2], m[3]))],
+  [`pripome[ňn] mi (zajtra )?(?:o|na) ${CLOCK}( zajtra)? (?:aby som |[žz]e )?(.{2,100})`, (m, now) => remindAt(m[4], m[2], !!(m[1] || m[3]), now)],
+  [`pripome[ňn] mi (zajtra )?(?:aby som |[žz]e )?(.{2,100}?)( zajtra)? (?:o|na) ${CLOCK}( zajtra)?`, (m, now) => remindAt(m[2], m[4], !!(m[1] || m[3] || m[5]), now)],
+  ['(?:ko[ľl]ko m[aá]m bat[eé]rie|stav bat[eé]rie|bat[eé]ria|ako je na tom bat[eé]ria)', () => ({ action: 'battery' })],
+  ['(?:otvor|uk[aá][žz]|cho[ďd] do) (?:([\\p{L}-]+) )?nastavenia|(?:otvor|uk[aá][žz]) nastavenia ([\\p{L}-]+)', (m) => {
+    const page = PAGES[(m[1] ?? m[2] ?? '').toLowerCase()];
+    return page ? { action: 'settings', text: page } : null;
+  }],
+  ['(?:zavolaj|volaj)(?: na [čc][ií]slo)? (\\+?[\\d ()-]{3,20})', (m) => ({ action: 'call', text: m[1].replace(/[^\d+]/g, '') })],
+  ['(?:pusti|hraj|prehr[aá]vaj) (?!(?:hudbu|pesni[čc]ku|skladbu)$)(.{2,80})', (m) => {
+    const what = m[1].replace(/^(?:pesni[čc]ku|skladbu|video) (?:od|n[aá]zvom) /i, '').trim();
+    const on = what.match(/^(.{2,}) (?:na|cez) (youtube|spotify)$/i);
+    return what.split(/\s+/).length > 10 ? null : { action: 'playthis', text: on ? on[1] : what };
+  }],
+  // Last, and only when the phone really has such an app: "open the door" goes to the AI.
+  [`(?:otvor|spusti|zapni) (?:aplik[aá]ciu |appku )?${NAME}`, (m) => ({ action: 'open', text: m[1].trim() })],
+  [`(?:open|launch|start) (?:the |my )?${NAME}`, (m) => ({ action: 'open', text: m[1].trim() })],
+];
+
+// Not \W: that also strips Hindi letters and vowel signs.
+const FILLER = /^[^\p{L}\p{M}\p{N}+]*((hey|hej|ok|okay)\s+)?(ultron[\s,.!]+)?((please|can you|could you|pros[ií]m|m[oô][žz]e[šs]|mohol by si|mohla by si)\s+)*|([\s,]+(please|pros[ií]m|ultron|sir))*[^\p{L}\p{M}\p{N}%]*$/giu;
+const ON_PHONE = /\s+(?:(?:on|in) (?:my |the |this )?(?:phone|mobile)|na (?:mojom |tomto )?telef[oó]ne|na mobile)$/i;
+
+/** The command *said* is, or null when it is for the AI. *linked*: the PC does these, unless you say "on my phone". */
+export function parseCommand(said: string, linked = false, now = new Date()): Command | null {
+  const words = said.trim().replace(FILLER, '');
+  if (linked && !ON_PHONE.test(words)) return null;
+  const text = words.replace(ON_PHONE, '').trim();
+  for (const [pattern, act] of RULES) {
+    const m = text.match(new RegExp(`^(?:${pattern})$`, 'iu'));
+    const command = m && act(m, now);
+    if (command) return command;
+  }
+  return null;
+}
+
+/** Does it. What Ultron says, or null when the phone can't (no such app): then the AI gets the sentence. */
+export const runCommand = (c: Command, lang = ''): Promise<string | null> =>
+  c.action === 'brief' ? brief(c.text ?? '') :
+  c.action === 'toofar'
+    ? Promise.resolve(lang === 'sk-SK' ? 'Pripomienky viem nastaviť najviac 24 hodín dopredu.' : 'I can set reminders up to 24 hours ahead for now.')
+    : invoke<{ said?: string }>('plugin:ultroncommand|run', { ...c, lang }).then((r) => r.said || null, () => null);
