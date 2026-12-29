@@ -60,10 +60,53 @@ jobs:
 
       - name: Install Android SDK packages
         run: |
-          yes | sdkmanager --licenses >/dev/null 2>&1 || true
-          # android-37 / build-tools 37 are preview-channel packages, so
-          # install through the canary channel (which also serves stable).
-          sdkmanager --channel=3 "platforms;android-37" "platforms;android-36" "build-tools;36.0.0" "build-tools;37.0.0" "ndk;27.2.12479018"
+          # The cmdline-tools bundled by setup-android cannot see the
+          # android-37 platform packages (not even via the canary
+          # channel). First update the command-line tools to the latest
+          # release and use their sdkmanager from cmdline-tools/latest.
+          yes | sdkmanager "cmdline-tools;latest" || true
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then SDKMANAGER="$(command -v sdkmanager)"; fi
+          yes | "$SDKMANAGER" --licenses >/dev/null 2>&1 || true
+          "$SDKMANAGER" --list 2>/dev/null | grep -E "platforms;android-37|build-tools;3[67]\\.|ndk;27" || true
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.0.0" "build-tools;37.0.0" "platform-tools" "ndk;27.2.12479018" || true
+          if [ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]; then
+            "$SDKMANAGER" "platforms;android-37" || "$SDKMANAGER" "platforms;android-37.0" || true
+          fi
+          # Deterministic fallbacks (the direct-zip recipe the local
+          # build uses) for anything sdkmanager did not provide.
+          fetch_pkg() {
+            tmpd="$(mktemp -d)"
+            curl -sSL -o "$tmpd/pkg.zip" "https://dl.google.com/android/repository/$1"
+            unzip -q "$tmpd/pkg.zip" -d "$tmpd/x"
+            mkdir -p "$(dirname "$2")"
+            rm -rf "$2"
+            mv "$tmpd"/x/* "$2"
+            rm -rf "$tmpd"
+          }
+          if [ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ] && [ -f "$ANDROID_HOME/platforms/android-37.0/android.jar" ]; then
+            mv "$ANDROID_HOME/platforms/android-37.0" "$ANDROID_HOME/platforms/android-37"
+          fi
+          if [ ! -f "$ANDROID_HOME/platforms/android-37/android.jar" ]; then
+            fetch_pkg platform-37.0_r02.zip "$ANDROID_HOME/platforms/android-37"
+          fi
+          if [ ! -x "$ANDROID_HOME/build-tools/37.0.0/aapt2" ]; then
+            fetch_pkg build-tools_r37_linux.zip "$ANDROID_HOME/build-tools/37.0.0"
+          fi
+          if [ ! -x "$ANDROID_HOME/build-tools/36.0.0/aapt2" ]; then
+            fetch_pkg build-tools_r36_linux.zip "$ANDROID_HOME/build-tools/36.0.0"
+          fi
+          if [ ! -x "$ANDROID_HOME/platform-tools/adb" ]; then
+            fetch_pkg platform-tools-latest-linux.zip "$ANDROID_HOME/platform-tools"
+          fi
+          if [ ! -x "$ANDROID_HOME/ndk/27.2.12479018/ndk-build" ]; then
+            fetch_pkg android-ndk-r27d-linux.zip "$ANDROID_HOME/ndk/27.2.12479018"
+          fi
+          # Fail here, not inside Gradle, if anything essential is missing.
+          ls -l "$ANDROID_HOME/platforms/android-37/android.jar" \
+                "$ANDROID_HOME/build-tools/36.0.0/apksigner" \
+                "$ANDROID_HOME/build-tools/37.0.0/aapt2" \
+                "$ANDROID_HOME/ndk/27.2.12479018/ndk-build"
 
       - name: Set up Rust for Android
         uses: dtolnay/rust-toolchain@stable
