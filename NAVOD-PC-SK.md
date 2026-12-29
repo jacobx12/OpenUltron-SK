@@ -1,10 +1,19 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** OpenUltronu 1.4.0 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.4.1 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
 free AI kľúče aj ostatné jazyky. Navyše je slovenčina.
+
+**Nové v 1.4.1 — opravy buildu a uložených chatov:** frontend sa už
+zostaví bez chýb aj príkazom `npm run build` (verzia 1.4.0 hlásila na
+Windowse 3 chyby). Taliančina je doplnená medzi plnohodnotné jazyky
+rozhrania a hlasu. Panel uložených chatov v telefóne teraz naozaj
+funguje — chaty sa dajú prepínať, vytvárať, premenovať aj mazať a každý
+si drží vlastný kontext. A appka už nepadá pri štarte tam, kde prehliadač
+nemá vlastný hlas (Linux, WebView). Podrobnosti sú v sekcii „Novinky vo
+verzii 1.4.1" na konci návodu.
 
 **Nové v 1.4.0 — správy bez vymýšľania, jazyk podľa teba a poriadok
 v modeloch:** odpoveď na otázku o správach skladá samotná appka z
@@ -246,3 +255,12 @@ tvoje AI kľúče z PC.
 - **Jazyk odpovede = jazyk tvojej správy:** Ultron odpovedá v jazyku, v akom si napísal poslednú správu — po slovensky po slovensky, po anglicky po anglicky, a to aj pri zapnutom prepínači Slovenčina (ten znamená slovenské prostredie, nie zákaz angličtiny). Keď sa jazyk z krátkej správy nedá určiť, platí slovenčina. Ak model aj tak odpovie v zlom jazyku (vrátane anglickej frázy „I cannot understand your request“), Ultron sa raz prepýta a odpoveď opraví; tá fráza sa k tebe po slovensky nedostane.
 - **Cloud modely sa nenačítavajú cez Ollamu:** v desktop rozhraní (paleta modelov) sa cloud modely (NVIDIA, OpenRouter, Google, OpenAI a ďalší) nastavujú rovno ako mozog cez nastavenia pripojenia — žiadne prednačítanie cez lokálnu Ollamu, takže chyba „Preload failed: 404“ je preč. Prednačítanie cez Ollamu patrí len skutočne lokálnym modelom, ktoré máš stiahnuté.
 - **Jedno úložisko kľúčov:** API kľúče poskytovateľov sa ukladajú len na jedno miesto (nastavenia pripojenia na serveri — cloud-keys.env). Aj stará sekcia kľúčov v nastaveniach desktop appky číta a zapisuje tam: keď kľúč niekde zmeníš alebo odstrániš, platí to všade (nastavenia, panel Cloud Models aj výber modelov).
+
+## Novinky vo verzii 1.4.1
+
+- **Build frontendu bez chýb:** príkaz `npm run build` v priečinku `frontend` prebehne celý (kontrola typov aj zostavenie). Vo verzii 1.4.0 končil tromi chybami — chýbajúca taliančina v zozname jazykov a dve chyby okolo karty Pilota v telefónnom HUD.
+- **Taliančina ako plnohodnotný jazyk:** taliančina (it-IT) je doplnená do zoznamu jazykov v nastaveniach — Ultron v nej odpovedá aj rozpráva rovnako ako v ostatných jazykoch. Vo verzii 1.4.0 bola v zozname hlasov, ale nie v type nastavení, a preto padal build.
+- **Uložené chaty v telefóne fungujú:** v telefónnom HUD (panel Chaty) sa dajú uložené chaty prepínať, vytvárať, premenúvať a mazať; každý chat si pamätá vlastný rozhovor aj kontext pre AI. Hlavný chat zostáva zdieľaný s PC ako doteraz, ostatné zostávajú len v telefóne. Vo verzii 1.4.0 panel chýbal napojený na stránku, takže sa karta Pilota a chatov nedala správne zostaviť.
+- **Karta Pilota je späť v správnej podobe:** po ťuknutí na Pilota sa ukáže karta s vysvetlením a tlačidlom štartu (rovnaká karta, akú má originál) — vykresľuje ju stránka, nie HUD.
+- **Štart bez hlasu prehliadača nepadá:** na Linuxe a vo WebView, kde prehliadač nemá vlastný hlas (speechSynthesis), appka s uloženým „browser" hlasom pri štarte spadla. Po novom sa taký hlas sám prepne na hlas Ultrona.
+- **Doplnená slovenčina:** chýbajúce slovenské preklady pre panel chatov a ďalšie hlášky sú doplnené; kontrola pokrytia slovníka je zelená.
