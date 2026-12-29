@@ -39,6 +39,7 @@ import {
   type MemoryStats,
 } from '../lib/api';
 import { isAutoUpdateDisabled, setAutoUpdateDisabled } from '../components/Desktop/UpdateChecker';
+import { AiConnectionSettings } from '../components/AiConnectionSettings';
 
 const CLOUD_KEY_STATUS_CHANGED = 'openjarvis-cloud-key-status-changed';
 
@@ -684,6 +685,11 @@ export function SettingsPage() {
                 {tr("Save inference source")}
               </button>
             </SettingRow>
+          </Section>
+
+          {/* AI and connection — the graphical setup (OpenUltron SK) */}
+          <Section title={tr("AI and connection")}>
+            <AiConnectionSettings />
           </Section>
 
           {/* Models */}

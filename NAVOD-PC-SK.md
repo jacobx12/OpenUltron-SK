@@ -1,10 +1,16 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** forku OpenUltron 1.0.8 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.2.0 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
 free AI kľúče aj ostatné jazyky. Navyše je slovenčina.
+
+**Nové v 1.2.0 — jednoduché nastavenie po svojom:** autorov anglický
+terminálový sprievodca už netreba. AI, kľúč, model, slovenčinu, Gmail aj
+Ollama zálohu nastavíš graficky priamo v appke (pozri „Nastavenie v appke“
+nižšie), alebo dvojklikom na **`Nastavenie.cmd`** — ten sa po slovensky
+spýta len na 3 veci a zvyšok doplní sám.
 
 ## Čo potrebuješ
 
@@ -25,9 +31,47 @@ npx -y npm@11.19.0 install
 cd ..
 ```
 
+## Nastavenie v appke (nové v 1.2.0)
+
+V HUD otvor **Settings → AI a pripojenie**. Všetko na jednom mieste,
+po slovensky, bez terminálu a bez ručného editovania súborov:
+
+- **Poskytovateľ AI** — klikací zoznam (NVIDIA, OpenRouter, Gemini, GLM,
+  OpenAI, Claude, DeepSeek, iná kompatibilná služba, alebo len lokálne).
+- **API kľúč** — vlož ho do poľa a stlač **Test**: appka kľúč skutočne
+  overí u providera a povie, či funguje. Uložený kľúč sa ukazuje len
+  maskovaný (napr. `...M8K-`), celý ho nevidí nikto.
+- **Model** — pri NVIDIA je predvyplnený overený
+  `nvidia/nemotron-3.5-super-vl-120b-a12b` (odpovedá správne a rýchlo;
+  predvolený Lightning často odpovedá prázdnym textom, appka ťa na to
+  upozorní, keby si ho vybral).
+- **Slovenčina** — jeden prepínač zapíše všetko potrebné naraz
+  (počúvanie, odpovede, hlas aj Whisper model).
+- **Gmail** — adresa a heslo aplikácie (to je špeciálne heslo z Google
+  účtu, nie tvoje bežné heslo).
+- **Ollama záloha** — zoznam tvojich lokálnych modelov, záložný aj ten
+  na čítanie obrazovky vyberieš klikom.
+- **Uložiť** — zapíše ten istý `cloud-keys.env` ako starý setup.
+  Po uložení Ultron reštartuj, aby si nastavenie načítal.
+
+## Nastavenie.cmd (nové v 1.2.0)
+
+Ak appka ešte nebeží, dvojklik na **`Nastavenie.cmd`** v priečinku balíka.
+Po slovensky sa spýta len na 3 veci: **1)** ktorú AI chceš (NVIDIA /
+OpenRouter / Gemini / len lokálne), **2)** kľúč (písanie je skryté, Enter
+ponechá uložený, kľúč sa rovno overí), **3)** či má hovoriť po slovensky
+(predvolene áno). Zvyšok doplní sám: nájde Ollamu, najsilnejší model dá
+ako zálohu aj na čítanie obrazovky a pri NVIDIA predvyplní overený model.
+
+Pôvodný anglický sprievodca zostáva dostupný cez
+`Start Ultron.cmd --setup`, keby si potreboval niečo navyše (Telegram,
+kalendár, vlastné meno/mesto).
+
 ## Slovenčina
 
-Do súboru `C:\Users\<tvoje-meno>\.openjarvis\cloud-keys.env` pridaj tieto riadky
+Najrýchlejšie: prepínač **Slovenčina** v Settings → AI a pripojenie
+(pozri vyššie), alebo otázka č. 3 v `Nastavenie.cmd`. Ručne sa to isté dá
+zapísať aj do súboru `C:\Users\<tvoje-meno>\.openjarvis\cloud-keys.env`
 (súbor vytvor, ak ešte neexistuje; kľúče patria len sem a do appky, nikdy do chatu):
 
 ```ini
@@ -59,7 +103,10 @@ a instant príkazy bez AI („nastav hlasitosť na 40“, „ďalšia skladba“
 
 ## AI kľúč (free)
 
-Pri prvom štarte sa Ultron spýta na AI kľúč — môžeš ho preskočiť a ísť offline
+Najjednoduchšie: v appke **Settings → AI a pripojenie** — vyber providera,
+vlož kľúč, stlač **Test** a **Uložiť**. Alebo cez `Nastavenie.cmd`.
+Ručne sa kľúč dá zapísať aj do `cloud-keys.env` (formát nižšie).
+Pri prvom štarte sa Ultron na AI kľúč spýta aj sám — môžeš ho preskočiť a ísť offline
 cez Ollamu. Free možnosti:
 
 - **NVIDIA** ([build.nvidia.com](https://build.nvidia.com), kľúč začína `nvapi-`)
@@ -85,10 +132,25 @@ Dvojklik na **`Start Ultron.cmd`** v priečinku. Spustí server a HUD skryto,
 ukáže ikonu pri hodinách a plávajúci orb. Potom povedz **„Ultron“** a otázku,
 napríklad: „Ultron, aké je dnes počasie v Bratislave?“
 
-- `Start Ultron.cmd --setup` — zmena AI, kľúčov a extra nastavení.
+- `Nastavenie.cmd` — jednoduché nastavenie po slovensky (3 otázky).
+- `Start Ultron.cmd --setup` — pôvodné veľké nastavenie (AI, kľúče, extra).
 - Pilot: povedz „zapni pilota“ alebo stlač PILOT v HUD; zastavíš ho dvojitým
   Esc, pohybom myši alebo slovom „zastav“. Pred odoslaním/kúpou/mazaním sa pýta
   a čaká na tvoje „áno“.
+- **Pilot PC** (nové v 1.1.0): ovládanie podľa zraku ako ChatGPT Skydive —
+  Ultron vidí celú obrazovku a sám kliká, píše, scrolluje a ťahá. Zapneš ho
+  tlačidlom **Pilot PC** v HUD alebo vetou „ovládaj počítač“ / „zapni pilot pc“,
+  vypneš „vypni pilot pc“. Potrebuje vision AI kľúč (rovnaký ako pre režim
+  Vízie — zadáva sa v appke, nie do súborov). Bezpečie: pred odoslaním,
+  mazaním, kúpou a inštaláciou sa pýta a čaká na „áno“; na prihlasovacej
+  obrazovke a pri CAPTCHA **vždy zastaví** a heslo/overenie nechá na teba;
+  heslá nikdy nepíše. Zastavíš ho dvojitým Esc alebo pohybom myši. Po 25
+  krokoch sa sám zastaví a pri dlhých úlohách si priebežne obnovuje kontext.
+  Rýchlosť myši: „pilot pc rýchlo“ / „pilot pc pomaly“ / „myš normálne“.
+  Učebný režim: „ukáž mi, kam kliknúť“ — len ukáže miesto, neklikne.
+  Úprimne: je to slučka zo screenshotov (krok = fotka obrazovky + odpoveď
+  modelu), nie živé video ako Skydive, takže je pomalší a pohyblivé ciele mu
+  môžu ujsť.
 
 ## Spojenie s telefónom
 

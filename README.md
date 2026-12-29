@@ -33,6 +33,17 @@ data or updates with it.
   look at a screenshot through a vision model (with your own API key)
 - Slovak Pilot triggers ("ovládaj telefón", "zapni pilota")
 
+**Simpler setup for the PC app** (new in PC 1.2.0)
+
+- **Settings → AI and connection** in the HUD: pick a provider, paste the key
+  and press **Test** (the key is really checked with the provider), pick the
+  model, flip **Slovenčina** on with one switch, fill in Gmail and choose the
+  Ollama fallback — Save writes the same `cloud-keys.env` as the console setup
+- **`Nastavenie.cmd`**: a short Slovak setup — 3 questions (which AI, the key,
+  Slovak yes/no), everything else fills itself in
+- For NVIDIA the verified `nvidia/nemotron-3.5-super-vl-120b-a12b` model is
+  pre-filled (the default Lightning often answers with empty text)
+
 Everything else is OpenUltron as upstream ships it: the voice assistant with the
 "Ultron" wake word, free AI keys (OpenRouter / NVIDIA / Google) or paid ones
 (Claude / OpenAI), on-device Gemma, routines, teach mode, memory, camera vision,
@@ -89,6 +100,10 @@ vedľa originálu a nemieša s ním dáta ani aktualizácie.
 - Pilot vylepšenia: ťahanie prvkov (drag), tvrdý stop na prihlasovacích a
   CAPTCHA obrazovkách, fotkové videnie obrazovky ako záloha a slovenské
   spustenie Pilota ("ovládaj telefón")
+- Jednoduché nastavenie PC verzie (1.2.0): grafická sekcia **AI a pripojenie**
+  v Nastaveniach (provider, kľúč s tlačidlom Test, model, prepínač
+  Slovenčina, Gmail, Ollama záloha) a skript **Nastavenie.cmd** — len
+  3 otázky po slovensky, zvyšok sa doplní sám
 
 **Inštalácia:** stiahni APK zo stránky [Releases](../../releases), povoľ
 inštaláciu z prehliadača/súborov, keď sa Android spýta, a nainštaluj. Potom

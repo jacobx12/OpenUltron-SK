@@ -30,7 +30,7 @@ from pathlib import Path
 
 import httpx
 
-from ultron import first_run
+from ultron import first_run, simple_setup
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -658,6 +658,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--setup", action="store_true", help="ask the setup questions again"
     )
+    ap.add_argument(
+        "--simple-setup",
+        action="store_true",
+        help="the short Slovak setup: 3 questions, the rest fills itself in",
+    )
     ap.add_argument("--no-start", action="store_true", help="setup and checks only")
     ap.add_argument(
         "--shortcut",
@@ -672,7 +677,14 @@ def main(argv: list[str] | None = None) -> int:
         return create_shortcuts()
     interactive = sys.stdin is not None and sys.stdin.isatty()
     try:
-        first_run.ensure(force=args.setup, interactive=interactive, say=say)
+        if args.simple_setup and interactive:
+            simple_setup.run_simple_setup(say=say)
+        else:
+            first_run.ensure(
+                force=args.setup or args.simple_setup,
+                interactive=interactive,
+                say=say,
+            )
     except OSError as e:
         say(f"[X] Couldn't write the settings file: {e}")
         return 1

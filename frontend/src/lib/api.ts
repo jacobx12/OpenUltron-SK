@@ -1221,3 +1221,83 @@ export async function setInferenceSource(
 export const stageInferenceSource = (
   src: InferenceSource & { apiKey?: string },
 ): Promise<void> => setInferenceSource(src, { pending: true });
+
+// ---------------------------------------------------------------------------
+// AI and connection settings (the graphical setup; the server reads and
+// writes the same cloud-keys.env as the console setup, keys masked)
+// ---------------------------------------------------------------------------
+
+export interface ConnectionProvider {
+  name: string;
+  key_name: string;
+  key_set: boolean;
+  key_masked: string;
+  default_model: string;
+  recommended_model: string;
+  base_url: string;
+}
+
+export interface ConnectionSettings {
+  provider: string;
+  brain_model: string;
+  api_base: string;
+  providers: ConnectionProvider[];
+  slovak: boolean;
+  gmail_address: string;
+  gmail_password_set: boolean;
+  gmail_password_masked: string;
+  ollama: {
+    host: string;
+    reachable: boolean;
+    models: Array<{ name: string; size_gb: number; vision: boolean | null }>;
+    fallback: string;
+    vision_model: string;
+  };
+}
+
+export interface ConnectionSave {
+  provider?: string;
+  api_key?: string | null;
+  brain_model?: string;
+  api_base?: string;
+  slovak?: boolean;
+  gmail_address?: string;
+  gmail_app_password?: string | null;
+  ollama_fallback?: string;
+  ollama_vision_model?: string;
+}
+
+export async function getConnectionSettings(): Promise<ConnectionSettings> {
+  const res = await apiFetch(`/v1/settings/connection`);
+  if (!res.ok) throw new Error(`Failed to read connection settings: ${res.status}`);
+  return res.json();
+}
+
+export async function saveConnectionSettings(save: ConnectionSave): Promise<ConnectionSettings> {
+  const res = await apiFetch(`/v1/settings/connection`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(save),
+  });
+  if (!res.ok) throw new Error(`Failed to save connection settings: ${res.status}`);
+  return res.json();
+}
+
+export interface ConnectionTestResult {
+  ok: boolean | null;
+  detail: string;
+}
+
+export async function testConnectionKey(test: {
+  provider: string;
+  api_key?: string;
+  model?: string;
+}): Promise<ConnectionTestResult> {
+  const res = await apiFetch(`/v1/settings/connection/test`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(test),
+  });
+  if (!res.ok) throw new Error(`Failed to test the key: ${res.status}`);
+  return res.json();
+}
