@@ -578,15 +578,24 @@ export function UltronPage() {
     mic: { status: string; detail?: string };
   };
   const [brain, setBrain] = useState<Health | null>(null);
+  const [healthError, setHealthError] = useState('');
   useEffect(() => {
-    const load = () =>
-      fetch(hub() + '/v1/ultron/health', { headers: authHeaders() })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: Health | null) => d && setBrain(d))
-        .catch(() => undefined);
-    load();
-    const id = setInterval(load, 15000);
-    return () => clearInterval(id);
+    let alive = true;
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const r = await fetch(hub() + '/v1/ultron/health', { headers: authHeaders(), signal: AbortSignal.timeout(12000) });
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        const d: Health = await r.json();
+        if (alive) { setBrain(d); setHealthError(''); }
+      } catch (e) {
+        if (alive) { setBrain(null); setHealthError(e instanceof Error ? e.message : String(e)); }
+      } finally {
+        if (alive) timer = window.setTimeout(load, 15000);
+      }
+    };
+    void load();
+    return () => { alive = false; clearTimeout(timer); };
   }, []);
   const [stats, setStats] = useState<Stats | null>(null);
   const [cpuHist, setCpuHist] = useState<number[]>([]);
@@ -2212,7 +2221,7 @@ export function UltronPage() {
           <dl>
             <dt>{tr("Mode")}</dt>
             <dd title={brain ? brain.provider ?? undefined : undefined}>
-              {!brain ? 'checking…' : brain.mode === 'local' ? tr("Local only") : brain.mode === 'cloud' ? `Cloud · ${brain.provider ?? 'provider'}` : brain.mode === 'hybrid' ? `Hybrid · local ${brain.local_model ?? 'fallback'}` : tr("No brain reachable")}
+              {!brain ? (healthError ? `API: ${healthError}` : tr('checking…')) : brain.mode === 'local' ? tr("Local only") : brain.mode === 'cloud' ? `Cloud · ${brain.provider ?? 'provider'}` : brain.mode === 'hybrid' ? `Hybrid · local ${brain.local_model ?? 'fallback'}` : tr("No brain reachable")}
             </dd>
             <dt>{tr("Model")}</dt>
             <dd title={stats?.model}>{stats?.model ? stats.model.split('/').pop() : settings.model === 'ultron-free' ? tr("Cloud · auto-fallback") : tr("Local only")}</dd>
