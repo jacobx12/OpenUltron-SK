@@ -336,7 +336,7 @@ export function UltronPage() {
   // Pilot mode: Ultron drives the PC; the server owns it, so this only mirrors and switches it.
   const [pilot, setPilot] = useState('');
   const togglePilot = () =>
-    fetch(`${hub()}/v1/ultron/pilot?on=${!pilot}`, { method: tr("POST"), headers: authHeaders() })
+    fetch(`${hub()}/v1/ultron/pilot?on=${!pilot}`, { method: 'POST', headers: authHeaders(), signal: AbortSignal.timeout(15000) })
       .then((r) => {
         // A refused switch used to vanish into the catch below, so the button
         // looked dead with no reason (1.4.3 diagnostics). Say the status instead.
@@ -589,27 +589,42 @@ export function UltronPage() {
   const [brain, setBrain] = useState<Health | null>(null);
   // The last health failure's status (0 = nothing answered), cleared by the next
   // success. Until 1.4.3 the failure was swallowed and the System card sat on
-  // 'checking…' forever with no way to tell a 401 from a dead server.
+  // 'checking…' forever with no way to tell a 401 from a dead server. The poll
+  // reschedules itself after each attempt instead of running on an interval,
+  // so a slow health endpoint can never overlap its own polls, and a failure
+  // clears the stale brain so the card shows the error instead of old data.
   const [healthFail, setHealthFail] = useState<number | null>(null);
   useEffect(() => {
-    const load = () =>
-      fetch(hub() + '/v1/ultron/health', { headers: authHeaders() })
-        .then((r) => {
-          if (!r.ok) {
+    let alive = true;
+    let timer: number | undefined;
+    const load = async () => {
+      try {
+        const r = await fetch(hub() + '/v1/ultron/health', { headers: authHeaders(), signal: AbortSignal.timeout(12000) });
+        if (!r.ok) {
+          if (alive) {
             setHealthFail(r.status);
-            return null;
+            setBrain(null);
           }
-          return r.json();
-        })
-        .then((d: Health | null) => {
-          if (!d) return;
-          setHealthFail(null);
-          setBrain(d);
-        })
-        .catch(() => setHealthFail(0));
-    load();
-    const id = setInterval(load, 15000);
-    return () => clearInterval(id);
+          return;
+        }
+        const d: Health = await r.json();
+        if (!alive) return;
+        setHealthFail(null);
+        setBrain(d);
+      } catch {
+        if (alive) {
+          setHealthFail(0);
+          setBrain(null);
+        }
+      } finally {
+        if (alive) timer = window.setTimeout(load, 15000);
+      }
+    };
+    void load();
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
   }, []);
   const [stats, setStats] = useState<Stats | null>(null);
   // The last stats failure's status (0 = nothing answered), cleared by the next
@@ -1487,6 +1502,7 @@ export function UltronPage() {
       fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
+          if (!d) return;
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
           // "learn my voice" said to the desktop app: open the voice setup here
