@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   push:
     branches: [diag-1.4.3-tests]
-    paths: [".github/workflows/diag-1.4.3.yml", "scripts/diag_143_run.py", "scripts/diag_143_harness.py"]
+    paths: [".github/workflows/diag-1.4.3.yml", "scripts/diag_143_run.py", "scripts/diag_143_harness.py", "scripts/diag_143_ollama_stub.py"]
 
 permissions:
   contents: read
@@ -40,6 +40,7 @@ jobs:
         continue-on-error: true
         working-directory: frontend
         run: |
+          corepack enable
           npm ci --no-audit --no-fund
           npx vitest run src/pages/UltronPage.pilot.test.ts src/pages/UltronPage.noBrowserVoice.test.tsx
 

@@ -126,6 +126,16 @@ def run_scenario(mode: str, with_key: bool, timeout_s: float) -> dict:
     log_path = OUT / f"server-{label}.log"
     OUT.mkdir(parents=True, exist_ok=True)
     result: dict = {"mode": mode, "with_key": with_key, "started": False, "cases": []}
+    stub = None
+    if mode == "real":
+        # `ultron serve` exits at once when no inference engine answers;
+        # the diag Ollama stub is the smallest healthy engine there is.
+        stub_log = open(OUT / f"ollama-stub-{label}.log", "wb")
+        stub = subprocess.Popen(
+            [sys.executable, str(ROOT / "scripts" / "diag_143_ollama_stub.py")],
+            env=env, stdout=stub_log, stderr=subprocess.STDOUT,
+        )
+        time.sleep(1)
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(server_cmd(mode), env=env, stdout=log, stderr=subprocess.STDOUT)
         try:
@@ -155,6 +165,8 @@ def run_scenario(mode: str, with_key: bool, timeout_s: float) -> dict:
                     print(f"CASE {label} {case['name']}: {status} {body[:160]}", flush=True)
         finally:
             stop(proc)
+            if stub is not None:
+                stop(stub)
     (OUT / f"results-{label}.json").write_text(
         json.dumps(result, ensure_ascii=False, indent=1), encoding="utf-8"
     )
