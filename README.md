@@ -128,6 +128,53 @@ Aktualizácie tejto edície vychádzajú ako nové vydania v tomto repozitári;
 kontrola aktualizácií vnútri aplikácie je vypnutá, lebo originálna aplikácia
 je iná aplikácia s iným podpisom.
 
+## Inštalácia a prvý setup (Windows)
+
+Predpoklady: Python s nástrojom `uv`, Node.js, Rust (kvôli pamäťovej časti
+appky) a voliteľne Ollama (len ak chceš lokálny model).
+
+V priečinku stiahnutej verzie nainštaluj závislosti:
+
+```bat
+uv sync --extra desktop --extra voice --extra ultron-desktop --extra browser
+```
+
+Frontend:
+
+```bat
+cd frontend
+npx -y npm@11.19.0 install
+```
+
+Pamäťová časť (Rust) sa musí zostaviť raz v každom priečinku verzie:
+
+```bat
+uv run maturin develop -m rust/crates/ultron-python/Cargo.toml
+```
+
+Overenie, že pamäťová časť funguje (má vypísať `True`):
+
+```bat
+uv run python -c "from ultron._rust_bridge import RUST_AVAILABLE; print(RUST_AVAILABLE)"
+```
+
+Voliteľne si stiahni lokálny model (Ollama musí byť spustená):
+
+```bat
+ollama pull qwen3.5:9b
+```
+
+Prvý setup a štart (z koreňa priečinka verzie):
+
+```bat
+.\Start Ultron.cmd --setup
+.\Start Ultron.cmd
+```
+
+Kľúče a nastavenia sa ukladajú do `%USERPROFILE%\.openjarvis\cloud-keys.env`
+mimo priečinka verzie, takže nová verzia o ne nepríde; inštalačné kroky
+vyššie však treba zopakovať v priečinku každej verzie.
+
 ## Attribution and license
 
 - Original project: **OpenUltron** by codeWithNitish01 —
