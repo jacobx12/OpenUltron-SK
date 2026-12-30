@@ -10,6 +10,7 @@ import {
   moveBrain,
   removeBrain,
   setBrainEnabled,
+  setBrainInstructions,
   setBrainModel,
   setBrainProvider,
   visionModels,
@@ -82,6 +83,22 @@ describe('the brain chain list', () => {
     const byModel = setBrainModel(start, 1, 'qwen3.5:4b');
     expect(byModel[1].model).toBe('qwen3.5:4b');
     expect(byModel[0]).toEqual(start[0]);
+  });
+
+  it("sets one brain's own instructions and leaves the others alone", () => {
+    const start: BrainSlot[] = [
+      { ...slot('nvidia'), instructions: 'Odpovedaj informáciami, nie odkazmi.' },
+      slot('local'),
+    ];
+    const next = setBrainInstructions(start, 1, 'Odpovedaj len po slovensky.');
+    expect(next[1].instructions).toBe('Odpovedaj len po slovensky.');
+    expect(next[0].instructions).toBe('Odpovedaj informáciami, nie odkazmi.');
+    expect(next[0].provider).toBe('nvidia');
+    // Clearing the field is just an empty text — the brain keeps no extras.
+    expect(setBrainInstructions(next, 0, '')[0].instructions).toBe('');
+    // Moving a brain keeps its instructions with it.
+    const moved = moveBrain(next, 1, -1);
+    expect(moved[0].instructions).toBe('Odpovedaj len po slovensky.');
   });
 
   it('fills the form with the Cloud + local backup preset — the default chain', () => {

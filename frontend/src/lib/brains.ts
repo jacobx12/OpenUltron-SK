@@ -11,7 +11,11 @@ import type { ConnectionBrain } from './api';
 export const MAX_BRAINS = 5;
 export const LOCAL_PROVIDER = 'local';
 
-export type BrainSlot = Pick<ConnectionBrain, 'provider' | 'model' | 'enabled'>;
+export type BrainSlot = Pick<ConnectionBrain, 'provider' | 'model' | 'enabled'> & {
+  /** The user's own instructions for this brain ("Vlastné pokyny").
+   * Absent/empty = the brain is asked with no extra instructions. */
+  instructions?: string;
+};
 
 export function canAddBrain(slots: BrainSlot[]): boolean {
   return slots.length < MAX_BRAINS;
@@ -86,6 +90,15 @@ export function setBrainModel(
   model: string,
 ): BrainSlot[] {
   return slots.map((s, i) => (i === index ? { ...s, model } : s));
+}
+
+/** Set one brain's own instructions; the other slots keep theirs. */
+export function setBrainInstructions(
+  slots: BrainSlot[],
+  index: number,
+  instructions: string,
+): BrainSlot[] {
+  return slots.map((s, i) => (i === index ? { ...s, instructions } : s));
 }
 
 /** Move a slot one step up (dir -1) or down (+1): priority is the order.

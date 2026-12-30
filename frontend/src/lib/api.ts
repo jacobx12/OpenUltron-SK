@@ -1290,6 +1290,10 @@ export interface ConnectionBrain {
   provider: string;
   model: string;
   enabled: boolean;
+  /** The user's own instructions for this one brain ("Vlastné pokyny"):
+   * text the brain is asked with as a leading system message. Absent on
+   * older servers and on brains that never had any written. */
+  instructions?: string;
   /** The provider's own key state (empty for a local brain). */
   key_set: boolean;
   key_masked: string;

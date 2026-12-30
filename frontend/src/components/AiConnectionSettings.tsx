@@ -13,6 +13,7 @@ import {
   moveBrain,
   removeBrain,
   setBrainEnabled,
+  setBrainInstructions,
   setBrainModel,
   setBrainProvider,
   visionModels,
@@ -192,6 +193,7 @@ export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (ena
         provider: b.provider,
         model: b.model,
         enabled: b.enabled,
+        instructions: b.instructions ?? '',
       })),
     );
     setKeyInputs({});
@@ -345,6 +347,7 @@ export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (ena
           provider: b.provider,
           model: b.model.trim(),
           enabled: b.enabled,
+          instructions: b.instructions ?? '',
         })),
         vision_provider: visionProvider,
         vision_model: visionModelPick.trim(),
@@ -629,6 +632,25 @@ export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (ena
             {testResults[`slot-${i}`] && (
               <TestResultLine result={testResults[`slot-${i}`]!} />
             )}
+
+            <Row
+              label={tr('Own instructions')}
+              description={tr(
+                'Your own words for this brain only — it is asked with them first, e.g. answer with information, not links. Empty = no extra instructions.',
+              )}
+            >
+              <textarea
+                value={slot.instructions ?? ''}
+                onChange={(e) =>
+                  setBrains((prev) => setBrainInstructions(prev, i, e.target.value))
+                }
+                rows={3}
+                placeholder={tr('Optional')}
+                className={inputCls}
+                style={inputStyle}
+                aria-label={`${tr('Own instructions')} ${i + 1}`}
+              />
+            </Row>
             {isLightning && (
               <div
                 className="text-xs py-1"

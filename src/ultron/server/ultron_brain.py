@@ -234,7 +234,11 @@ MAX_BRAINS = 5
 def parse_chain(raw: str) -> list[dict[str, Any]] | None:
     """The stored chain, or None when there is none worth trusting (unset,
     broken JSON, no usable slot). A slot: {"provider", "model", "enabled"};
-    the provider is a PROVIDERS name, "" (the OmniRoute route) or "local"."""
+    the provider is a PROVIDERS name, "" (the OmniRoute route) or "local".
+    A slot may also carry "instructions" — the user's own words for that
+    one brain ("Vlastné pokyny") — kept only when non-empty, so a chain
+    stored before the field existed parses to exactly the slots it always
+    did, and consumers read it with slot.get("instructions", "")."""
     try:
         got = json.loads(raw or "")
     except (TypeError, ValueError):
@@ -248,14 +252,31 @@ def parse_chain(raw: str) -> list[dict[str, Any]] | None:
         provider = str(item.get("provider", "")).strip().lower()
         if provider != LOCAL_PROVIDER and provider and provider not in PROVIDERS:
             continue
-        slots.append(
-            {
-                "provider": provider,
-                "model": str(item.get("model", "")).strip(),
-                "enabled": bool(item.get("enabled", True)),
-            }
-        )
+        slot: dict[str, Any] = {
+            "provider": provider,
+            "model": str(item.get("model", "")).strip(),
+            "enabled": bool(item.get("enabled", True)),
+        }
+        instructions = item.get("instructions")
+        if isinstance(instructions, str) and instructions.strip():
+            slot["instructions"] = instructions
+        slots.append(slot)
     return slots or None
+
+
+def _slot_messages(
+    messages: list[dict[str, Any]], slot: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """The messages for one brain's attempt: the slot's own instructions
+    lead as a system message, ahead of everything else — they are that
+    brain's standing orders, so they come before the general system
+    prompt. A slot without instructions gets the messages untouched (the
+    pre-feature behaviour), and the shared list is never mutated: the
+    next brain's attempt must not see this brain's instructions."""
+    text = str(slot.get("instructions") or "").strip()
+    if not text:
+        return messages
+    return [{"role": "system", "content": text}, *messages]
 
 
 # The default chain for a fresh install (PC 1.4.2): three NVIDIA cloud
@@ -1802,7 +1823,9 @@ def _chat(
             attempts = [
                 _attempt_entry(slot, *_attempt_detail(exc, time.time() - t))
             ]
-            msg = _local(messages, local_slot["model"] or None)
+            msg = _local(
+                _slot_messages(messages, local_slot), local_slot["model"] or None
+            )
             if not (msg.get("content") or "").strip():
                 raise _NoBrain(_why_no_brain(exc, {})) from exc
             attempts.append(_attempt_entry(local_slot, "answered"))
@@ -1817,9 +1840,10 @@ def _chat(
     attempts: list[dict[str, Any]] = []
     for slot in slots:
         t = time.time()
+        slot_messages = _slot_messages(messages, slot)
         try:
             if slot["provider"] == LOCAL_PROVIDER:
-                msg = _local(messages, slot["model"] or None)
+                msg = _local(slot_messages, slot["model"] or None)
                 if not (msg.get("content") or "").strip():
                     raise _EmptyAnswer(slot["model"])
                 _note_brain(slot, slot["model"] or local_model(),
@@ -1828,7 +1852,9 @@ def _chat(
                 attempts.append(_attempt_entry(slot, "answered"))
                 _record_attempts(attempts, brain_label(slot))
                 return msg
-            msg = _cloud_attempt(messages, tools, slot["provider"], slot["model"] or ask)
+            msg = _cloud_attempt(
+                slot_messages, tools, slot["provider"], slot["model"] or ask
+            )
             _note_brain(slot, _BRAIN.get("model", ""), _BRAIN.get("ms", 0))
             attempts.append(_attempt_entry(slot, "answered"))
             _record_attempts(attempts, brain_label(slot))
@@ -2264,15 +2290,16 @@ def _chain_stream(
     for i, slot in enumerate(slots):
         produced = {"real": False}
         t = time.time()
+        slot_messages = _slot_messages(messages, slot)
         try:
             if slot["provider"] == LOCAL_PROVIDER:
                 gen = _pump(
-                    _local_stream(messages, slot["model"] or None), produced
+                    _local_stream(slot_messages, slot["model"] or None), produced
                 )
             else:
                 gen = _pump(
                     _stream_route(
-                        messages,
+                        slot_messages,
                         own_browser,
                         slot["model"] or CLOUD_MODEL,
                         effort,
@@ -2324,7 +2351,7 @@ def _chain_stream(
         try:
             msg = yield from _pump(
                 _stream_route(
-                    messages,
+                    _slot_messages(messages, slot),
                     own_browser,
                     busy_model,
                     effort,

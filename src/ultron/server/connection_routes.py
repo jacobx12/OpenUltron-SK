@@ -91,6 +91,9 @@ def _chain_state(v: dict[str, str]) -> list[dict]:
         out.append(
             {
                 **slot,
+                # Always present for the page, even when the stored slot
+                # predates the field (parse_chain keeps it only when set).
+                "instructions": slot.get("instructions", ""),
                 "key_set": bool(info and info["key_set"]),
                 "key_masked": info["key_masked"] if info else "",
                 "key_name": info["key_name"] if info else "",
@@ -177,6 +180,9 @@ class BrainSlotIn(BaseModel):
     provider: str  # a PROVIDERS name, "" (OmniRoute) or "local" (Ollama)
     model: str = ""
     enabled: bool = True
+    # The user's own instructions for this one brain ("Vlastné pokyny");
+    # empty = the brain gets no extra instructions, as before the field.
+    instructions: str = ""
 
 
 class ConnectionSave(BaseModel):
@@ -214,13 +220,16 @@ def _apply_brains(values: dict[str, str], slots: list[BrainSlotIn]) -> None:
         provider = slot.provider.strip().lower()
         if provider != LOCAL_PROVIDER and provider and provider not in PROVIDERS:
             raise ValueError(f"Unknown provider '{slot.provider}'")
-        clean.append(
-            {
-                "provider": provider,
-                "model": slot.model.strip(),
-                "enabled": bool(slot.enabled),
-            }
-        )
+        clean_slot: dict = {
+            "provider": provider,
+            "model": slot.model.strip(),
+            "enabled": bool(slot.enabled),
+        }
+        # Instructions are stored only when written: an untouched chain
+        # keeps exactly the JSON shape it always had.
+        if slot.instructions.strip():
+            clean_slot["instructions"] = slot.instructions.strip()
+        clean.append(clean_slot)
     values["ULTRON_BRAINS"] = json.dumps(clean, ensure_ascii=False)
     cloud = next((s for s in clean if s["provider"] != LOCAL_PROVIDER), None)
     if cloud is not None:
@@ -244,7 +253,12 @@ def _fold_legacy_pick(
     fallback pick renames the chain's local slot. Nothing here invents a
     model: a field the save doesn't carry keeps the chain's own value."""
     slots = [
-        BrainSlotIn(provider=s["provider"], model=s["model"], enabled=s["enabled"])
+        BrainSlotIn(
+            provider=s["provider"],
+            model=s["model"],
+            enabled=s["enabled"],
+            instructions=s.get("instructions", ""),
+        )
         for s in stored
     ]
     if save.provider is not None or save.brain_model is not None:
@@ -260,11 +274,23 @@ def _fold_legacy_pick(
             model = save.brain_model.strip()
         else:
             model = next((s.model for s in slots if s.provider == provider), "")
+        # The pick replaces a slot naming the same brain: its instructions
+        # are that brain's own words and move up with it, not away.
+        carried = next(
+            (
+                s.instructions
+                for s in slots
+                if s.provider == provider and s.model == model
+            ),
+            "",
+        )
         rest = [
             s for s in slots if not (s.provider == provider and s.model == model)
         ]
         slots = [
-            BrainSlotIn(provider=provider, model=model, enabled=True),
+            BrainSlotIn(
+                provider=provider, model=model, enabled=True, instructions=carried
+            ),
             *rest,
         ][:MAX_BRAINS]
     if save.ollama_fallback is not None:
@@ -273,7 +299,12 @@ def _fold_legacy_pick(
         folded = []
         for s in slots:
             if s.provider == LOCAL_PROVIDER and not done:
-                s = BrainSlotIn(provider=s.provider, model=fallback, enabled=s.enabled)
+                s = BrainSlotIn(
+                    provider=s.provider,
+                    model=fallback,
+                    enabled=s.enabled,
+                    instructions=s.instructions,
+                )
                 done = True
             folded.append(s)
         slots = folded

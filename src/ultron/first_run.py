@@ -411,6 +411,13 @@ def fold_chain_pick(
         ]
     elif provider or model is not None:
         first = {"provider": provider, "model": model or "", "enabled": True}
+        # A slot naming the same brain is replaced by the pick: the brain's
+        # own instructions ("Vlastné pokyny") stay with it.
+        for s in slots:
+            if s["provider"] == first["provider"] and s["model"] == first["model"]:
+                if s.get("instructions"):
+                    first["instructions"] = s["instructions"]
+                break
         rest = [
             s
             for s in slots
