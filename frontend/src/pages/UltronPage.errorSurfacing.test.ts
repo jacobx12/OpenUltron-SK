@@ -6,7 +6,7 @@ import pulseSrc from '../components/SystemPulse.tsx?raw';
 import { SK_UI } from '../lib/uiSk';
 
 /**
- * Show the error instead of the silence (the 1.4.4 fix Jakub approved after the
+ * Show the error instead of the silence (the 1.4.4 fix approved after the
  * 1.4.3 diagnostics): health/stats failures used to be swallowed by empty
  * catches, so the System card sat on 'checking…' / 'connecting…' forever and a
  * refused Pilot switch looked like a dead button. These tests pin the wiring
