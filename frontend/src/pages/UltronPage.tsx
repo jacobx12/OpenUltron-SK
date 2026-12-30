@@ -335,14 +335,16 @@ export function UltronPage() {
   // Pilot mode: Ultron drives the PC; the server owns it, so this only mirrors and switches it.
   const [pilot, setPilot] = useState('');
   const togglePilot = () =>
-    fetch(`${hub()}/v1/ultron/pilot?on=${!pilot}`, { method: tr("POST"), headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : null))
+    fetch(`${hub()}/v1/ultron/pilot?on=${!pilot}`, { method: 'POST', headers: authHeaders(), signal: AbortSignal.timeout(15000) })
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status}`);
+        return r.json();
+      })
       .then((d) => {
-        if (!d) return;
         setPilot(d.on ? 'ready' : '');
         void announce(d.say);
       })
-      .catch(() => undefined);
+      .catch((e: unknown) => say({ role: 'system', text: `Pilot: ${e instanceof Error ? e.message : String(e)}` }));
   // Phone: which camera(s) are on, and which bottom sheet is open.
   const [cam, setCam] = useState<Cam>('back');
   const camRef = useRef(cam);
@@ -1458,6 +1460,7 @@ export function UltronPage() {
       fetch(`${hub()}/v1/ultron/events?client=hud&listening=${listening}`, { headers: authHeaders() })
         .then((r) => (r.ok ? r.json() : null))
         .then((d) => {
+          if (!d) return;
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
           // "learn my voice" said to the desktop app: open the voice setup here
