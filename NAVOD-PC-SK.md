@@ -1,10 +1,12 @@
 # OpenUltron SK — PC verzia so slovenčinou (návod)
 
-Toto je **zdrojový balíček** OpenUltronu 1.4.2 so slovenčinou — rovnako ako
+Toto je **zdrojový balíček** OpenUltronu 1.4.4 so slovenčinou — rovnako ako
 originál, nie je to `.exe` inštalátor. Prvý štart si stiahne závislosti a modely,
 preto chvíľu trvá a potrebuje internet. Všetko z originálu zostáva: orb/HUD,
 wake word „Ultron“, Pilot s myšou, Gmail/Kalendár, Ollama offline model,
 free AI kľúče aj ostatné jazyky. Navyše je slovenčina.
+
+**Nové v 1.4.4 — chyby backendu už nie sú ticho:** keď backend neodpovedá alebo odpovie chybou, panel **Systém** to ukáže na rovinu — číslo odpovede a čo znamená (401 = API token rozhrania chýba alebo neplatí, 403 = backend odmietol pôvod rozhrania, 404 = endpoint sa nenašiel, 5xx = chyba v backende, prípadne že backend vôbec neodpovedá) — namiesto večného „overujem…“ a „pripájam sa…“. Rovnako sa ohlási aj neúspešné zapnutie Pilota a chyba v SystemPulse. Keď spojenie nabehne, hláška sama zmizne. Backend, Pilot ani ďalšie funkcie sa v tejto verzii nemenia. Podrobnosti sú v sekcii „Novinky vo verzii 1.4.4" na konci návodu.
 
 **Nové v 1.4.2 — Pilot je späť originálny a reťaz mozgov pod
 kontrolou:** klasický Pilot je obnovený na presnú podobu z originálu
@@ -299,6 +301,12 @@ tvoje AI kľúče z PC.
 - **Hlas nasleduje jazyk odpovede:** Ultron číta odpoveď hlasom jazyka, v ktorom odpovedá — slovenskú odpoveď po slovensky, anglickú anglickým hlasom podľa zvolenej varianty (britská/americká/indická), a rovnako aj ostatné jazyky, pre ktoré má hlas. Ručne zvolený hlas platí ďalej, ale len pre svoj jazyk: keď sa jazyk rozhovoru prepne, hlas sa prepne s ním. Keď pre jazyk odpovede hlas nie je, použije sa najbližší dostupný.
 - **Panel Aktivity je čitateľný:** záznamy nástrojov (napr. webové vyhľadávanie) ukazujú ľudský súhrn — čo sa hľadalo, koľko výsledkov prišlo a ich titulky so zdrojmi. Surové dáta (JSON a interné obálky) sú až v rozbaľovacom detaile „Zobraziť surové dáta".
 - **Tá istá veta sa nespracuje dvakrát:** v hands-free režime sa rovnaká vyslovená veta v krátkom slede (a počas prehrávania odpovede) spracuje len raz, takže sa otázka ani odpoveď neopakujú viackrát za sebou. Po pár sekundách sa tá istá otázka dá normálne položiť znova.
+
+## Novinky vo verzii 1.4.4
+
+- **Panel Systém ukazuje chybu namiesto ticha:** keď volania na backend (health/stats) zlyhajú, riadky Režim, Rýchlosť a Čas behu ukážu konkrétnu odpoveď backendu — 401 (API token rozhrania chýba alebo neplatí), 403 (backend odmietol pôvod (origin) rozhrania), 404 (endpoint sa nenašiel), 5xx (chyba v backende) alebo hlášku, že backend je nedostupný. Doteraz sa chyba potichu zahodila a panel zostal visieť na „checking…“ / „connecting…“. Keď spojenie nabehne, hláška sama zmizne a panel ukazuje hodnoty ako predtým.
+- **Pilot a SystemPulse hlásia chyby:** neúspešné zapnutie Pilota sa ohlási hláškou „Pilota sa nepodarilo prepnúť.“ vrátane status kódu; SystemPulse ukáže chybu kontroly bežiacich agentov ako viditeľný pás. Ďalší úspech hlášky zmaže.
+- **Len frontend:** backend, Pilot (pilot_mode / desktop_control), reťaz mozgov ani vzhľad sa nemenili. Samotná príčina problémov z verzie 1.4.3 (401 alebo 403) sa touto verziou nelieči — po novom ju ale panel pomenuje, takže sa dá riešiť cielene.
 
 ## Pokusy mozgov v paneli Systém
 
