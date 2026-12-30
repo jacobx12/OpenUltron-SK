@@ -1,0 +1,38 @@
+name: Release ZIP upload
+
+# Manual helper: build the source ZIP of a PC release tag (top folder
+# OpenUltron-PC-SK-<version>, full source tree, no .git) and upload it
+# as a release asset. Used when a direct asset upload is not possible.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (e.g. pc-v1.4.4)
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  zip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          path: tree
+
+      - name: Build ZIP and upload as release asset
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          VER="${TAG#pc-v}"
+          DIR="OpenUltron-PC-SK-$VER"
+          cp -a tree "$DIR"
+          rm -rf "$DIR/.git"
+          zip -rq "$DIR.zip" "$DIR"
+          ls -la "$DIR.zip"
+          gh release upload "$TAG" "$DIR.zip" --clobber
