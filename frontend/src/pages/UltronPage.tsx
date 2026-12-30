@@ -14,6 +14,7 @@ import { pickVoiceForLang, replyLangFor } from '../lib/voiceLang';
 import { summarizeAction } from '../lib/activity';
 import { isBargeIn, isPastEcho, shouldBargeIn, STOP_WORDS } from '../lib/echo';
 import { afterReply, backoff, BANNER, isDown, type Refusal } from '../lib/refusal';
+import { apiErrorTemplate } from '../lib/apiError';
 import { checkNoAudio, checkOwnerPcm, ignoredNote, isIgnoredNote, type Verdict } from '../lib/voiceCheck';
 import { SupportBill } from '../components/SupportBill';
 import { billDue, billShown, loadBill, type Bill } from '../lib/supportStats';
@@ -336,13 +337,23 @@ export function UltronPage() {
   const [pilot, setPilot] = useState('');
   const togglePilot = () =>
     fetch(`${hub()}/v1/ultron/pilot?on=${!pilot}`, { method: tr("POST"), headers: authHeaders() })
-      .then((r) => (r.ok ? r.json() : null))
+      .then((r) => {
+        // A refused switch used to vanish into the catch below, so the button
+        // looked dead with no reason (1.4.3 diagnostics). Say the status instead.
+        if (!r.ok) {
+          void announce(`${tr("Pilot could not be switched.")} ${tr(apiErrorTemplate(r.status), { status: r.status })}`);
+          return null;
+        }
+        return r.json();
+      })
       .then((d) => {
         if (!d) return;
         setPilot(d.on ? 'ready' : '');
         void announce(d.say);
       })
-      .catch(() => undefined);
+      .catch(() => {
+        void announce(`${tr("Pilot could not be switched.")} ${tr(apiErrorTemplate(0))}`);
+      });
   // Phone: which camera(s) are on, and which bottom sheet is open.
   const [cam, setCam] = useState<Cam>('back');
   const camRef = useRef(cam);
@@ -576,17 +587,34 @@ export function UltronPage() {
     mic: { status: string; detail?: string };
   };
   const [brain, setBrain] = useState<Health | null>(null);
+  // The last health failure's status (0 = nothing answered), cleared by the next
+  // success. Until 1.4.3 the failure was swallowed and the System card sat on
+  // 'checking…' forever with no way to tell a 401 from a dead server.
+  const [healthFail, setHealthFail] = useState<number | null>(null);
   useEffect(() => {
     const load = () =>
       fetch(hub() + '/v1/ultron/health', { headers: authHeaders() })
-        .then((r) => (r.ok ? r.json() : null))
-        .then((d: Health | null) => d && setBrain(d))
-        .catch(() => undefined);
+        .then((r) => {
+          if (!r.ok) {
+            setHealthFail(r.status);
+            return null;
+          }
+          return r.json();
+        })
+        .then((d: Health | null) => {
+          if (!d) return;
+          setHealthFail(null);
+          setBrain(d);
+        })
+        .catch(() => setHealthFail(0));
     load();
     const id = setInterval(load, 15000);
     return () => clearInterval(id);
   }, []);
   const [stats, setStats] = useState<Stats | null>(null);
+  // The last stats failure's status (0 = nothing answered), cleared by the next
+  // success — the System card shows it instead of an endless 'connecting…'.
+  const [statsFail, setStatsFail] = useState<number | null>(null);
   const [cpuHist, setCpuHist] = useState<number[]>([]);
   // A gateway error means the server is gone, so the next poll waits longer and the HUD
   // says so once. Self-rescheduling instead of setInterval, because the interval itself is
@@ -610,6 +638,7 @@ export function UltronPage() {
         status = 0; // no socket at all: the built HUD shares the server's origin
       }
       if (!alive) return;
+      setStatsFail(status >= 200 && status < 300 ? null : status);
       run = afterReply(run, status);
       setDead(run);
       timer = window.setTimeout(load, 2500 + backoff(run));
@@ -2209,7 +2238,7 @@ export function UltronPage() {
           <dl>
             <dt>{tr("Mode")}</dt>
             <dd title={brain ? brain.provider ?? undefined : undefined}>
-              {!brain ? 'checking…' : brain.mode === 'local' ? tr("Local only") : brain.mode === 'cloud' ? `Cloud · ${brain.provider ?? 'provider'}` : brain.mode === 'hybrid' ? `Hybrid · local ${brain.local_model ?? 'fallback'}` : tr("No brain reachable")}
+              {!brain ? (healthFail !== null ? tr(apiErrorTemplate(healthFail), { status: healthFail }) : 'checking…') : brain.mode === 'local' ? tr("Local only") : brain.mode === 'cloud' ? `Cloud · ${brain.provider ?? 'provider'}` : brain.mode === 'hybrid' ? `Hybrid · local ${brain.local_model ?? 'fallback'}` : tr("No brain reachable")}
             </dd>
             <dt>{tr("Model")}</dt>
             <dd title={stats?.model}>{stats?.model ? stats.model.split('/').pop() : settings.model === 'ultron-free' ? tr("Cloud · auto-fallback") : tr("Local only")}</dd>
@@ -2236,13 +2265,13 @@ export function UltronPage() {
             )}
             {stats?.gpu && <><dt>{tr("Graphics")}</dt><dd>{stats.gpu.name}</dd></>}
             <dt>{tr("Speed")}</dt>
-            <dd>{!stats ? 'connecting…' : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : tr("no reply yet")}</dd>
+            <dd>{!stats ? (statsFail !== null ? tr(apiErrorTemplate(statsFail), { status: statsFail }) : 'connecting…') : stats.reply_ms ? `${(stats.reply_ms / 1000).toFixed(1)} s to first word` : tr("no reply yet")}</dd>
             <dt>{tr("Ears")}</dt>
             <dd>{settings.ears === 'browser' ? `Browser · ${settings.lang}` : tr("Whisper · local")}</dd>
             <dt>{tr("Voice")}</dt>
             <dd>{settings.engine === 'ultron' ? tr("Ultron") : settings.engine === 'browser' ? pickBrowserVoice(settings.browserVoice)?.name.replace(/^Microsoft /, '') || 'Browser' : `Kokoro · ${settings.kokoroVoice}`}</dd>
             <dt>{tr("Uptime")}</dt>
-            <dd>{stats ? uptime(stats.uptime_s) : 'connecting…'}</dd>
+            <dd>{stats ? uptime(stats.uptime_s) : statsFail !== null ? tr(apiErrorTemplate(statsFail), { status: statsFail }) : 'connecting…'}</dd>
           </dl>
           </div>
           </div>
