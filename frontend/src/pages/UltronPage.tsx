@@ -1,8 +1,10 @@
+import { Team } from '../components/Team';
+import { syncDesktop } from '../lib/uiLanguage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { setUiLang, tr } from '../lib/ui';
 import type React from 'react';
 import { useNavigate } from 'react-router';
-import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, X } from 'lucide-react';
+import { ChevronDown, Crosshair, Eye, History, LayoutGrid, Mic, MicOff, Send, Settings2, Square, Users, X } from 'lucide-react';
 import { authHeaders, fetchUltronDiagnostics, synthesizeSpeech, transcribeAudio } from '../lib/api';
 import { cameraCommand, checkLink, dropQueue, fetchHistory, hub, isSynced, listenOnce, loadLink, logTurn, LOOK_SAID, LOOK_SAID_SK, askedLook, lookCommand, onPhone, saveLink, shownLook, speakNative, stopNative, type Cam, type PhoneLink } from '../lib/phone';
 import { deleteChat, MAIN, newChat, openChat, readChats, renameChat, saveTurn, setLines, switchChat, type ChatLine, type Chats } from '../lib/chats';
@@ -86,6 +88,7 @@ export type Settings = {
   accent: Accent;
   ears: 'browser' | 'whisper'; // browser = Edge/Chrome cloud recognition, live + fast
   lang: 'en-IN' | 'en-GB' | 'en-US' | 'hi-IN' | 'pt-BR' | 'es-ES' | 'it-IT' | 'sk-SK';
+  skVoice?: 'lukas' | 'viktoria' | 'offline';
   engine: 'ultron' | 'browser' | 'kokoro';
   browserVoice: string; // '' = best British voice available
   kokoroVoice: string;
@@ -258,11 +261,11 @@ async function* streamTokens(url: string, body: object, signal: AbortSignal, hea
 
 /** Ultron's voice from the local server (deep neural voice + metallic effect).
  * `lang` is the language of this reply: the server's voice follows it. */
-async function ultronSpeech(text: string, signal?: AbortSignal, lang?: string): Promise<Blob> {
+async function ultronSpeech(text: string, signal?: AbortSignal, lang?: string, voice?: Settings['skVoice']): Promise<Blob> {
   const r = await fetch(hub() + '/v1/ultron/speak', {
     method: tr("POST"),
     headers: authHeaders({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ text: text.slice(0, 1500), lang }),
+    body: JSON.stringify({ text: text.slice(0, 1500), lang, slovak_voice: voice === 'offline' || lang === 'sk-SK' ? voice : undefined }),
     signal,
   });
   if (!r.ok) throw new Error(`voice ${r.status}`);
@@ -292,6 +295,9 @@ export function UltronPage() {
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const [showSettings, setShowSettings] = useState(false);
+  const [voiceWarning, setVoiceWarning] = useState('');
+  const [teamOpen, setTeamOpen] = useState(false);
+  const openTeam = () => { setShowSettings(false); setToolMenu(false); setTeamOpen(true); };
   const [settingsPage, setSettingsPage] = useState<SettingsPage>('menu'); // phone
   // First run: the setup tour (step VOICE records the owner's voice). null = closed.
   const [tour, setTour] = useState<number | null>(() =>
@@ -344,7 +350,7 @@ export function UltronPage() {
   const [scan, setScan] = useState(false); // reading the PC's link code
   const [sheet, setSheet] = useState<Sheet | null>(null);
   // Phone: something covers the whole screen, so the orb or humanoid behind it stops drawing (GPU, battery).
-  const covered = onPhone() && (vision || scan || showSettings || !!setup);
+  const covered = onPhone() && (teamOpen || vision || scan || showSettings || !!setup);
   const coveredRef = useRef(covered);
   coveredRef.current = covered;
   const visionRef = useRef(false);
@@ -665,11 +671,25 @@ export function UltronPage() {
   const [awakeUntil, setAwakeUntil] = useState(0);
   const [heardLive, setHeardLive] = useState('');
 
-  const update = (patch: Partial<Settings>) =>
+  const update = (patch: Partial<Settings>) => {
+    if (!onPhone() && patch.lang === 'sk-SK' && !patch.engine) patch = { ...patch, engine: 'ultron' };
+    if (patch.lang) {
+      setUiLang(patch.lang);
+      if(patch.lang!==settingsRef.current.lang&&phaseRef.current==='listening'){
+        stopEars();
+        window.setTimeout(()=>resumeRef.current(),100);
+      }
+    }
+    if (!onPhone() && (patch.lang || patch.skVoice)) {
+      const current=settingsRef.current;
+      if(patch.lang==='sk-SK'||current.lang==='sk-SK'||patch.skVoice) {
+        const voice=(patch.lang||current.lang)==='sk-SK'?patch.skVoice||current.skVoice||'lukas':'';
+        setVoiceWarning('');
+        void syncDesktop(voice).catch(()=>setVoiceWarning('Hlasové okno PC neodpovedá. Skontroluj pripojenie k serveru.'));
+      }
+    }
     setSettings((s) => {
       const next = { ...s, ...patch };
-      // The speech language is also the interface language (Slovenčina turns the whole UI Slovak).
-      if (patch.lang) setUiLang(patch.lang);
       try {
         localStorage.setItem('ultron.settings', JSON.stringify(next));
       } catch {
@@ -678,6 +698,21 @@ export function UltronPage() {
       return next;
     });
 
+  };
+  useEffect(()=>{
+    if(onPhone())return;
+    let active=true;
+    void fetch('/v1/ultron/slovak',{headers:authHeaders(),cache:'no-store'}).then(r=>r.ok?r.json():null).then(pref=>{
+      if(!active||!pref)return;
+      const current=settingsRef.current;
+      const saved=JSON.parse(localStorage.getItem('ultron.settings')||'{}');
+      if(pref.voice&&(pref.explicit||!saved.lang)) {
+        if(current.lang!=='sk-SK'||current.skVoice!==pref.voice) update({lang:'sk-SK',skVoice:pref.voice,engine:'ultron'});
+      } else if(current.lang==='sk-SK'&&pref.explicit&&!pref.voice) update({lang:'en-IN'});
+      else if(current.lang==='sk-SK') return syncDesktop(current.skVoice||'lukas');
+    }).catch(()=>{if(active&&settingsRef.current.lang==='sk-SK')setVoiceWarning('Hlasové okno PC neodpovedá.');});
+    return ()=>{active=false;};
+  },[]);
   // Ultron's look (orb or humanoid) is saved on the server, so a voice command, this panel and the
   // Settings page agree. It is kept apart from the orb settings: switching must not restart the mic loop.
   const [look, setLookState] = useState<Look>(onPhone() ? settings.look : 'orb');
@@ -1169,7 +1204,7 @@ export function UltronPage() {
           engine === 'kokoro'
             ? synthesizeSpeech(clean, { voiceId: s.kokoroVoice, speed: s.rate, signal: abort.signal }).catch(() => null)
             : engine === 'ultron'
-              ? ultronSpeech(clean, abort.signal, replyLangFor(clean, s.lang, replyLangRef.current)).catch(() => null)
+              ? ultronSpeech(clean, abort.signal, replyLangFor(clean, s.lang, replyLangRef.current), s.lang === 'sk-SK' ? s.skVoice || 'lukas' : undefined).catch(() => null)
               : null;
         playing = playing.then(async () => {
           if (runId !== runIdRef.current) return;
@@ -1177,7 +1212,7 @@ export function UltronPage() {
           if (runId !== runIdRef.current) return;
           if (phaseRef.current !== 'speaking') go('speaking');
           if (engine !== 'browser' && blob) await playKokoro(blob, runId);
-          else await playBrowser(clean, runId);
+          else if (s.lang !== 'sk-SK' || s.skVoice !== 'offline' || engine === 'browser') await playBrowser(clean, runId);
         });
       };
 
@@ -1402,10 +1437,10 @@ export function UltronPage() {
         if (runId !== runIdRef.current) return;
         if (s.engine !== 'browser') {
           const blob = await (s.engine === 'ultron'
-            ? ultronSpeech(part, undefined, replyLangFor(part, s.lang, replyLangRef.current))
+            ? ultronSpeech(part, undefined, replyLangFor(part, s.lang, replyLangRef.current), s.lang === 'sk-SK' ? s.skVoice || 'lukas' : undefined)
             : synthesizeSpeech(part, { voiceId: s.kokoroVoice, speed: s.rate })).catch(() => null);
           if (blob) await playKokoro(blob, runId);
-          else await playBrowser(part, runId);
+          else if (s.lang !== 'sk-SK' || s.skVoice !== 'offline' || s.engine !== 'ultron') await playBrowser(part, runId);
         } else await playBrowser(part, runId);
       }
       markSpoke();
@@ -1629,7 +1664,7 @@ export function UltronPage() {
     window.addEventListener('offline', warm);
     return () => window.removeEventListener('offline', warm);
   }, [link, setup]);
-  const quiet = phase === 'idle' && !flying && !(pilotCard || support || vision || sheet || showSettings || scan || setup);
+  const quiet = !teamOpen && phase === 'idle' && !flying && !(pilotCard || support || vision || sheet || showSettings || scan || setup);
   const [news, setNews] = useState<Notes | null>(null); // once after an update
   const updates = useUpdate(quiet && !news);
   useEffect(() => {
@@ -1638,12 +1673,16 @@ export function UltronPage() {
   const showNews = !!news && quiet && !updates.open;
   const closeNews = () => (notesSeen(updates.mine), setNews(null));
   const goSettings = (page: SettingsPage | null) => (page ? setSettingsPage(page) : setShowSettings(false));
-  useBack(onPhone() && (updates.open || showNews || !!pilotCard || !!support || vision || !!sheet || showSettings || scan || !!setup), () =>
-    updates.open ? updates.close() : showNews ? closeNews() : support ? closeSupport() : pilotCard ? setPilotCard(null) : scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? goSettings(pageBefore(settingsPage)) : sheet ? setSheet(null) : setVision(false),
+  useBack(onPhone() && (teamOpen || updates.open || showNews || !!pilotCard || !!support || vision || !!sheet || showSettings || scan || !!setup), () =>
+    teamOpen ? setTeamOpen(false) : updates.open ? updates.close() : showNews ? closeNews() : support ? closeSupport() : pilotCard ? setPilotCard(null) : scan ? setScan(false) : setup === 'start' ? closeSetup() : setup ? setSetup('start') : showSettings ? goSettings(pageBefore(settingsPage)) : sheet ? setSheet(null) : setVision(false),
   );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (teamOpen) {
+        if (e.key === 'Escape') setTeamOpen(false);
+        return;
+      }
       const typing = (e.target as HTMLElement)?.closest(tr("input, textarea, select, .jv-tools, .jv-toolbtn"));
       if (e.code === 'Space' && !typing) {
         e.preventDefault();
@@ -1662,7 +1701,7 @@ export function UltronPage() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [actions, draft, navigate, onCore, showSettings, shutdown, toolsOpen]);
+  }, [teamOpen, actions, draft, navigate, onCore, showSettings, shutdown, toolsOpen]);
 
   useEffect(() => () => shutdown(), [shutdown]);
   // The setup's sentences start with "Ultron": don't answer them.
@@ -2342,6 +2381,7 @@ export function UltronPage() {
             ))}
           </div>
         )}
+        <button type="button" className="jv-icon" title={tr("Agent team")} aria-label={tr("Agent team")} onClick={openTeam}><Users size={18} /></button>
         <label className="sr-only" htmlFor="jv-input">{tr("Message Ultron")}</label>
         <input id="jv-input" value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={tr("Type a command…")} autoComplete="off" />
         <button type="submit" className="jv-icon" aria-label={tr("Send")} disabled={!draft.trim()}>
@@ -2432,6 +2472,7 @@ export function UltronPage() {
       )}
       {showSettings && onPhone() && (
         <PhoneSettings
+          onTeam={openTeam}
           page={settingsPage}
           onPage={goSettings}
           settings={settings}
@@ -2531,6 +2572,8 @@ export function UltronPage() {
               </Tip>
             </label>
 
+            <button type="button" className="jv-reset" onClick={openTeam}>{tr("Agent team · models and API")}</button>
+            {voiceWarning && <p role="alert">{voiceWarning}</p>}
             <label>
               <span>{tr("Language you speak")}</span>
               <Tip text="The language you speak to Ultron in. Hindi makes Ultron reply in Hindi.">
@@ -2540,11 +2583,32 @@ export function UltronPage() {
                   <option value="en-US">{tr("English (US)")}</option>
                   <option value="hi-IN">{tr("Hindi (Ultron replies in Hindi)")}</option>
                   <option value="pt-BR">{tr("Português (Brasil)")}</option>
+                  <option value="es-ES">Español</option>
+                  <option value="it-IT">Italiano</option>
                   <option value="sk-SK">{tr("Slovenčina")}</option>
                 </select>
               </Tip>
             </label>
 
+            {settings.lang === 'sk-SK' && (
+              <>
+                <label>
+                  <span>Slovenský hlas</span>
+                  <select value={settings.skVoice || 'lukas'} onChange={e => update({ engine: 'ultron', skVoice: e.target.value as Settings['skVoice'] })}>
+                    <option value="lukas">Lukáš · online</option>
+                    <option value="viktoria">Viktória · online</option>
+                    <option value="offline">eSpeak NG · offline</option>
+                  </select>
+                </label>
+                <button type="button" className="jv-reset" onClick={async () => {
+                  setVoiceWarning('');
+                  try {
+                    const blob = await ultronSpeech('Ahoj, som Ultron. Ako ti môžem pomôcť?', undefined, 'sk-SK', settings.skVoice || 'lukas');
+                    await playKokoro(blob, runIdRef.current);
+                  } catch { setVoiceWarning('Hlas sa nepodarilo prehrať. Skontroluj pripojenie k serveru.'); }
+                }}>Vyskúšať hlas</button>
+              </>
+            )}
             <label>
               <span>{tr("Voice engine")}</span>
               <Tip text="How Ultron sounds. Ultron is the deep metallic voice, browser is instant neural voices, Kokoro is local (~3 s per sentence, private).">
@@ -2756,6 +2820,7 @@ export function UltronPage() {
           </aside>
         </div>
       )}
+      {teamOpen && <Team lang={settings.lang} localOnly={settings.model === LOCAL_MODEL} initial={draft} onClose={() => setTeamOpen(false)} />}
       <UpdateSheet s={updates} />
       {showNews && <WhatsNew notes={news} onClose={closeNews} />}
     </div>

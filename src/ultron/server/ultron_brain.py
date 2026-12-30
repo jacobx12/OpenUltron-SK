@@ -1,4 +1,6 @@
-"""Ultron brain: chat via OmniRoute with Gmail tools, shared by voice + Telegram.
+"""Modified for team API and Slovak voice.
+
+Ultron brain: chat via OmniRoute with Gmail tools, shared by voice + Telegram.
 
 The model may *read* mail and *draft* mail. It can never send: a draft is
 held per conversation, and plain code sends it only when the user's very next
@@ -23,7 +25,7 @@ from datetime import datetime
 from email.header import decode_header, make_header
 from email.message import EmailMessage
 from email.utils import parseaddr
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import httpx
@@ -31,7 +33,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
-from ultron import languages
+from ultron import languages, slovak
+from ultron.server import team
 from ultron.engine.openai_compat_engines import normalize_openai_base_url
 from ultron.first_run import (
     SETUP_HINT,
@@ -3996,6 +3999,7 @@ def event_frame(event: dict[str, Any]) -> str:
 
 
 ultron_router = APIRouter()
+ultron_router.include_router(team.router)
 
 # CSRF guard (OWASP A01): this endpoint reads mail and can send an approved
 # draft, so a random website the user visits must not be able to drive it with
@@ -4274,7 +4278,31 @@ def _ultron_version() -> str:
         return "unknown"
 
 
+class _SlovakChoice(BaseModel):
+    voice: Literal["", "lukas", "viktoria", "offline"]
+
+
+@ultron_router.get("/v1/ultron/slovak")
+def read_slovak(request: Request):
+    _check(request)
+    _local_only(request)
+    return {"voice": slovak.choice(), "explicit": slovak.PREF.exists()}
+
+
+@ultron_router.post("/v1/ultron/slovak")
+def select_slovak(req: _SlovakChoice, request: Request):
+    _check(request, json_body=True)
+    _local_only(request)
+    from ultron import owner_lock
+
+    if owner_lock.locked() and not owner_lock.owner_ok.get():
+        raise HTTPException(403, "owner")
+    slovak.save(req.voice)
+    return {"voice": req.voice}
+
+
 class _SpeakRequest(BaseModel):
+    slovak_voice: Literal["", "lukas", "viktoria", "offline"] = ""
     text: str = Field(max_length=1500)
     # The language of this reply (locale like "sk-SK"), when the caller knows
     # it: the voice follows it (ultron_voice.voice_for). Absent = detect/default.
@@ -4288,7 +4316,10 @@ def ultron_speak(req: _SpeakRequest, request: Request) -> Response:
     from ultron import ultron_voice
 
     try:
-        audio, sr = ultron_voice.synth(req.text, lang=req.lang)
+        audio, sr = (
+            slovak.speak(req.text, req.slovak_voice)
+            if req.slovak_voice else ultron_voice.synth(req.text, lang=req.lang)
+        )
     except Exception as exc:
         logger.warning("Ultron voice failed: %s", type(exc).__name__)
         raise HTTPException(status_code=503, detail="voice unavailable") from exc

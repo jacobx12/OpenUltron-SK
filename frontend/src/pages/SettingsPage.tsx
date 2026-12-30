@@ -1,5 +1,7 @@
+import { Team } from '../components/Team';
+import { savedUiLanguage, syncDesktop } from '../lib/uiLanguage';
 import { useState, useEffect, useCallback, useMemo, useRef, useId } from 'react';
-import { tr } from '../lib/ui';
+import { setUiLang, tr } from '../lib/ui';
 import {
   Palette,
   Globe,
@@ -356,6 +358,20 @@ const themeOptions: { value: ThemeMode; label: string; icon: typeof Sun }[] = [
 ];
 
 export function SettingsPage() {
+  const [localTeam]=useState(()=>{try{return JSON.parse(localStorage.getItem('ultron.settings')||'{}').model==='qwen3.5:2b';}catch{return true;}});
+  const [language,setLanguage]=useState(savedUiLanguage);
+  const [team,setTeam]=useState(false);
+  const [langError,setLangError]=useState(false);
+  const chooseLanguage=async(lang:string)=>{
+    try{
+      const data=JSON.parse(localStorage.getItem('ultron.settings')||'{}');
+      localStorage.setItem('ultron.settings',JSON.stringify({...data,lang}));
+      setUiLang(lang);setLanguage(lang);
+      if(lang==='sk-SK'||language==='sk-SK')await syncDesktop(lang==='sk-SK'?data.skVoice||'lukas':'');
+      setLangError(false);
+    }catch{setLangError(true);}
+  };
+
   const settings = useAppStore((s) => s.settings);
   const timeZones = useMemo(listTimeZones, []);
   const updateSettings = useAppStore((s) => s.updateSettings);
@@ -559,6 +575,18 @@ export function SettingsPage() {
         </header>
 
         <div className="flex flex-col gap-4">
+          <Section title={language==='sk-SK'?'Jazyk a tím agentov':'Language and agent team'}>
+            <SettingRow label={tr("Language you speak")}>
+              <select className="rounded border p-2" style={{background:'var(--color-surface)',color:'var(--color-text)'}} value={language} onChange={e=>void chooseLanguage(e.target.value)}>
+                <option value="sk-SK">Slovenčina</option>
+                <option value="en-IN">English (India)</option><option value="en-US">English (US)</option><option value="en-GB">English (UK)</option>
+                <option value="hi-IN">Hindi</option><option value="es-ES">Español</option><option value="it-IT">Italiano</option><option value="pt-BR">Português (Brasil)</option>
+              </select>
+            </SettingRow>
+            {langError&&<p role="alert">{language==='sk-SK'?'Nastavenie sa nepodarilo synchronizovať s počítačom.':'Could not sync with desktop.'}</p>}
+            <button type="button" className="cursor-pointer rounded border px-3 py-2" onClick={()=>setTeam(true)}>{tr("Agent team · models and API")}</button>
+            {team&&<Team lang={language} localOnly={localTeam} onClose={()=>setTeam(false)}/>}
+          </Section>
           {/* Appearance */}
           <Section title={tr("Appearance")}>
             <SettingRow label={tr("Ultron's look")} description={tr("The orb, or the humanoid 3D hologram (Sentinel mode). Shown in the Ultron window. You can also just say “change to humanoid” or “back to the orb”.")}>
@@ -742,7 +770,9 @@ export function SettingsPage() {
 
           {/* AI and connection — the graphical setup (OpenUltron SK) */}
           <Section title={tr("AI and connection")}>
-            <AiConnectionSettings />
+            <AiConnectionSettings onSlovakChange={(enabled) => {
+              if (enabled || language === 'sk-SK') void chooseLanguage(enabled ? 'sk-SK' : 'en-IN');
+            }} />
           </Section>
 
           {/* Models */}
@@ -766,6 +796,7 @@ export function SettingsPage() {
 
           {/* API Keys */}
           <Section title={tr("API Keys")}>
+            <button type="button" className="cursor-pointer rounded border px-3 py-2" onClick={() => setTeam(true)}>{tr("Agent team · models and API")}</button>
             <SettingRow label={tr("OpenAI")} description={tr("GPT-4, GPT-3.5, etc.")}>
               <ApiKeyInput keyName="OPENAI_API_KEY" placeholder="sk-..." />
             </SettingRow>

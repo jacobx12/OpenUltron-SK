@@ -31,7 +31,7 @@ from pathlib import Path
 
 import httpx
 
-from ultron import first_run, simple_setup
+from ultron import first_run, simple_setup, slovak
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,7 +125,7 @@ class Check:
 
 
 def say(text: str = "") -> None:
-    print(text, flush=True)
+    print(slovak.label(text) if text else text, flush=True)
 
 
 # -- checks -------------------------------------------------------------------------
@@ -750,6 +750,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.simple_setup and interactive:
             simple_setup.run_simple_setup(say=say)
+        elif (
+            interactive
+            and os.environ.get("ULTRON_SK_START") == "1"
+            and not args.setup
+            and not first_run.keys_file().exists()
+        ):
+            from ultron import sk_setup
+            sk_setup.main()
+            first_run.ensure(interactive=False, say=lambda _text: None)
         else:
             first_run.ensure(
                 force=args.setup or args.simple_setup,

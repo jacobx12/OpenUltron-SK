@@ -4889,6 +4889,7 @@ tools-search = [
 ]
 ultron-desktop = [
     { name = "edge-tts" },
+    { name = "espeakng-loader", marker = "sys_platform == 'linux' or sys_platform == 'win32'" },
     { name = "icalendar" },
     { name = "openwakeword" },
     { name = "pillow" },
@@ -4933,6 +4934,7 @@ requires-dist = [
     { name = "docker", marker = "extra == 'sandbox-docker'", specifier = ">=7.0" },
     { name = "dspy", marker = "extra == 'learning-dspy'", specifier = ">=3.5.0" },
     { name = "edge-tts", marker = "extra == 'ultron-desktop'", specifier = ">=7.0" },
+    { name = "espeakng-loader", marker = "(sys_platform == 'linux' or sys_platform == 'win32') and extra == 'ultron-desktop'", specifier = "==0.2.4" },
     { name = "faiss-cpu", marker = "extra == 'memory-faiss'", specifier = ">=1.7" },
     { name = "fastapi", marker = "extra == 'desktop'", specifier = ">=0.110" },
     { name = "fastapi", marker = "extra == 'server'", specifier = ">=0.110" },

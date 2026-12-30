@@ -162,7 +162,7 @@ function Switch({
   );
 }
 
-export function AiConnectionSettings() {
+export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (enabled: boolean) => void } = {}) {
   const [state, setState] = useState<ConnectionSettings | null>(null);
   const [loadError, setLoadError] = useState('');
   const [brains, setBrains] = useState<BrainSlot[]>([]);
@@ -357,6 +357,7 @@ export function AiConnectionSettings() {
         gmail_app_password: gmailPassword.trim() ? gmailPassword.trim() : null,
         ollama_vision_model: localVisionModel,
       });
+      if (next.slovak !== state?.slovak) onSlovakChange?.(next.slovak);
       fill(next);
       // The brain reads the chain from the environment on every request,
       // so the save is already live there; the reload only rebuilds the

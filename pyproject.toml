@@ -177,6 +177,7 @@ browser = [
 # Background Ultron desktop app: tray icon, offline "hey Ultron" wake word,
 # screenshots for local screen reading, calendar feed, natural voice.
 ultron-desktop = [
+    "espeakng-loader==0.2.4; sys_platform == 'win32' or sys_platform == 'linux'",  # Slovak offline fallback
     "pystray>=0.19",
     "pillow>=10.0",
     "openwakeword>=0.6",

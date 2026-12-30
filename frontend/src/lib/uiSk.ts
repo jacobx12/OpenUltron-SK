@@ -4,6 +4,9 @@
  * Coverage is checked by ui.test.ts against the strings the components pass to tr().
  */
 export const SK_UI: Record<string, string> = {
+  "Models and API": "Modely a API",
+  "Agent team · models and API": "Tím agentov · modely a API",
+  "Agent team": "Tím agentov",
   "AI": "AI",
   "No": "Nie",
   "ON": "ZAP",

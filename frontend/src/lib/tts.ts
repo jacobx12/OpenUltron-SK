@@ -1,3 +1,5 @@
+// Modified for Slovak read-aloud. Keep long replies within the voice API limit.
+import { isSlovakUi as isSlovak } from './ui';
 import { create } from 'zustand';
 import { synthesizeSpeech, fetchTtsHealth } from './api';
 import { toSpeakableText } from './message-text';
@@ -44,12 +46,14 @@ export function shouldAutoplayFinishedReply(
   lastMessage: { id: string; role: string } | undefined,
   autoSpokenId: string | null,
 ): boolean {
-  return previousStreamingConversationId !== null
-    && previousStreamingConversationId === activeId
-    && !streamIsActive
-    && lastMessage !== undefined
-    && lastMessage.role === 'assistant'
-    && lastMessage.id !== autoSpokenId;
+  return (
+    previousStreamingConversationId !== null &&
+    previousStreamingConversationId === activeId &&
+    !streamIsActive &&
+    lastMessage !== undefined &&
+    lastMessage.role === 'assistant' &&
+    lastMessage.id !== autoSpokenId
+  );
 }
 
 function teardown(): void {
@@ -113,27 +117,53 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     controller = ac;
 
     try {
-      const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
-      if (mine !== token) return;
-
-      const url = URL.createObjectURL(blob);
-      objectUrl = url;
-      const el = new Audio(url);
-      audio = el;
-
-      el.onended = () => {
+      const pieces: string[] = [];
+      let rest = trimmed;
+      while (isSlovak() && rest.length > 1450) {
+        const space = rest.lastIndexOf(' ', 1450);
+        const cut = space > 800 ? space : 1450;
+        pieces.push(rest.slice(0, cut));
+        rest = rest.slice(cut).trimStart();
+      }
+      if (rest) pieces.push(rest);
+      const next = async (): Promise<void> => {
+        const blob = await synthesizeSpeech(pieces.shift()!, { signal: ac.signal });
         if (mine !== token) return;
-        teardown();
-        set({ state: 'idle', speakingId: null });
-      };
-      el.onerror = () => {
-        if (mine !== token) return;
-        teardown();
-        set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
-      };
 
-      await el.play();
-      if (mine === token) set({ state: 'speaking', speakingId: id });
+        const url = URL.createObjectURL(blob);
+        objectUrl = url;
+        const el = new Audio(url);
+        audio = el;
+
+        el.onended = () => {
+          if (mine !== token) return;
+          if (pieces.length) {
+            el.onended = null;
+            el.onerror = null;
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            objectUrl = null;
+            audio = null;
+            void next().catch(() => {
+              if (mine === token) {
+                teardown();
+                set({ state: 'idle', speakingId: null, error: 'Prehratie zlyhalo', errorId: id });
+              }
+            });
+            return;
+          }
+          teardown();
+          set({ state: 'idle', speakingId: null });
+        };
+        el.onerror = () => {
+          if (mine !== token) return;
+          teardown();
+          set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
+        };
+
+        await el.play();
+        if (mine === token) set({ state: 'speaking', speakingId: id });
+      };
+      await next();
     } catch (err) {
       if (mine !== token) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;

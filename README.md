@@ -1,5 +1,9 @@
 # OpenUltron SK
 
+**Aktualizácia pre PC · [Slovenský návod, inštalácia a tím agentov](README_SK.md)**
+
+Spusti `INSTALOVAT.cmd`. V `NASTAVENIA.cmd` vyber **4** alebo v aplikácii otvor **Nastavenia → Tím agentov · modely a API**. Dvaja až šiesti agenti si rozdelia zadanie, vymenia návrhy a pripravia spoločnú odpoveď. Môžeš kombinovať rôzne modely alebo použiť jeden model vo viacerých rolách. Pre bežný chat ostáva dostupná pôvodná reťaz záložných modelov.
+
 **OpenUltron SK** is a community edition of [OpenUltron](https://github.com/codeWithNitish01/OpenUltron)
 with **full Slovak language support** and a set of **Pilot improvements**.
 It is **not the official version** — it is a modified build published under the
@@ -143,19 +147,21 @@ Frontend:
 
 ```bat
 cd frontend
-npx -y npm@11.19.0 install
+npx -y npm@11.19.0 ci --no-audit --no-fund
+cd ..
 ```
 
 Pamäťová časť (Rust) sa musí zostaviť raz v každom priečinku verzie:
 
 ```bat
-uv run maturin develop -m rust/crates/ultron-python/Cargo.toml
+call .venv\Scripts\activate.bat
+maturin develop -m rust/crates/ultron-python/Cargo.toml
 ```
 
 Overenie, že pamäťová časť funguje (má vypísať `True`):
 
 ```bat
-uv run python -c "from ultron._rust_bridge import RUST_AVAILABLE; print(RUST_AVAILABLE)"
+python -c "from ultron._rust_bridge import RUST_AVAILABLE; print(RUST_AVAILABLE)"
 ```
 
 Voliteľne si stiahni lokálny model (Ollama musí byť spustená):
@@ -167,8 +173,8 @@ ollama pull qwen3.5:9b
 Prvý setup a štart (z koreňa priečinka verzie):
 
 ```bat
-.\Start Ultron.cmd --setup
-.\Start Ultron.cmd
+"Start Ultron.cmd" --setup
+"Start Ultron.cmd"
 ```
 
 Kľúče a nastavenia sa ukladajú do `%USERPROFILE%\.openjarvis\cloud-keys.env`

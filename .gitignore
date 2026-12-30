@@ -131,3 +131,13 @@ learning.db
 minion_logs/
 *.oj-debug.json
 oj-debug.*.json
+
+# OpenUltron SK local credentials and configuration
+cloud-keys.env
+owner.key
+team-preset.json
+slovak-voice.txt
+*.pem
+*.pfx
+*.keystore
+*.jks

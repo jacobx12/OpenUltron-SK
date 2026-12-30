@@ -407,10 +407,20 @@ export interface SpeechHealth {
   reason?: string;
 }
 
+function selectedSlovakVoice(): string {
+  try {
+    const s = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
+    return s.lang === 'sk-SK' ? s.skVoice || 'lukas' : '';
+  } catch {
+    return '';
+  }
+}
+
 /** language: what to expect ('en'); left out, Whisper works it out, which takes longer. */
 export async function transcribeAudio(audioBlob: Blob, filename = 'recording.webm', language = ''): Promise<TranscriptionResult> {
   const formData = new FormData();
   formData.append('file', audioBlob, filename);
+  if (!language && selectedSlovakVoice()) language = 'sk';
   if (language) formData.append('language', language);
   const res = await apiFetch(`/v1/speech/transcribe`, {
     method: 'POST',
@@ -441,10 +451,11 @@ export async function synthesizeSpeech(
   text: string,
   opts: { voiceId?: string; speed?: number; signal?: AbortSignal } = {},
 ): Promise<Blob> {
-  const res = await apiFetch(`/v1/speech/synthesize`, {
+  const slovak_voice = opts.voiceId ? '' : selectedSlovakVoice();
+  const res = await apiFetch(slovak_voice ? '/v1/ultron/speak' : '/v1/speech/synthesize', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ text, voice_id: opts.voiceId, speed: opts.speed }),
+    body: JSON.stringify(slovak_voice ? { text, slovak_voice } : { text, voice_id: opts.voiceId, speed: opts.speed }),
     signal: opts.signal,
   });
   if (!res.ok) {
@@ -461,6 +472,10 @@ export async function synthesizeSpeech(
 }
 
 export async function fetchTtsHealth(): Promise<TtsHealth> {
+  if (selectedSlovakVoice()) {
+    const r = await apiFetch('/v1/ultron/slovak');
+    return { available: r.ok, backend: 'Ultron', voice_id: selectedSlovakVoice() };
+  }
   const res = await apiFetch(`/v1/speech/tts/health`);
   if (!res.ok) return { available: false };
   return res.json();
