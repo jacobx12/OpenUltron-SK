@@ -4426,7 +4426,25 @@ def ultron_pilot(request: Request, on: bool) -> dict[str, Any]:
     _check(request)
     from ultron.server import pilot_mode
 
+    if on:
+        from ultron.server import chat_watch
+
+        chat_watch.kick()  # a saved chat-watch switch starts with Pilot
     return {"say": _pilot(on), "on": pilot_mode.STATE["on"]}
+
+
+@ultron_router.post("/v1/ultron/pilot-watch")
+def ultron_pilot_watch(request: Request, on: bool) -> dict[str, Any]:
+    """The quick toggle for Pilot's chat watching (Settings -> Pilot saves
+    the same switch so it survives a restart)."""
+    _check(request)
+    from ultron.server import chat_watch
+
+    return {
+        "say": chat_watch.set_on(on),
+        "on": chat_watch.watch_setting(),
+        "status": chat_watch.STATE["status"],
+    }
 
 
 @ultron_router.post("/v1/ultron/sentinel")
@@ -5070,7 +5088,7 @@ def ultron_events(
     # A HUD tab that isn't listening leaves events for the desktop app to speak.
     take = client != "hud" or listening
     from ultron import owner_lock
-    from ultron.server import pilot_mode, sentinel_mode
+    from ultron.server import chat_watch, pilot_mode, sentinel_mode
 
     return {
         "events": assistant_tools.pop_events() if take else [],
@@ -5086,6 +5104,9 @@ def ultron_events(
         "pilot_step": pilot_mode.STATE["step"],
         "pilot_since": pilot_mode.STATE["since"],
         "pilot_took": pilot_mode.STATE["took"],
+        "pilot_watch_on": chat_watch.STATE["on"],
+        "pilot_watch_status": chat_watch.STATE["status"],
+        "pilot_watch_answered": chat_watch.STATE["answered"],
         "owner_lock": owner_lock.locked(),
     }
 

@@ -354,6 +354,20 @@ export function UltronPage() {
       .catch(() => {
         void announce(`${tr("Pilot could not be switched.")} ${tr(apiErrorTemplate(0))}`);
       });
+  // Chat watching: Pilot reads the open chat and answers new messages. The
+  // server owns the loop; this mirrors its state from the events poll and
+  // offers the quick toggle beside the Pilot button (Settings saves the
+  // same switch durably).
+  const [watch, setWatch] = useState<{ on: boolean; status: string }>({ on: false, status: '' });
+  const toggleWatch = () =>
+    fetch(`${hub()}/v1/ultron/pilot-watch?on=${!watch.on}`, { method: 'POST', headers: authHeaders(), signal: AbortSignal.timeout(15000) })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (!d) return;
+        setWatch({ on: !!d.on, status: d.status || '' });
+        void announce(d.say);
+      })
+      .catch(() => undefined);
   // Phone: which camera(s) are on, and which bottom sheet is open.
   const [cam, setCam] = useState<Cam>('back');
   const camRef = useRef(cam);
@@ -1505,6 +1519,7 @@ export function UltronPage() {
           if (!d) return;
           if (!onPhone() && (d?.look === 'humanoid' || d?.look === 'orb')) setLookState(d.look);
           setPilot(d?.pilot_on ? d.pilot_status || 'ready' : '');
+          setWatch({ on: !!d?.pilot_watch_on, status: d?.pilot_watch_status || '' });
           // "learn my voice" said to the desktop app: open the voice setup here
           const at = d?.voice_setup_at ?? 0;
           if (voiceSetupSeen.current >= 0 && at > voiceSetupSeen.current) setTour(VOICE);
@@ -2211,6 +2226,17 @@ export function UltronPage() {
                   aria-pressed={!!pilot}
                 >
                   <Crosshair size={16} aria-hidden /> {pilot ? `Pilot · ${pilot.slice(0, 28)}` : tr("Pilot mode")}
+                </button>
+              </Tip>
+            )}
+            {!onPhone() && pilot && (
+              <Tip text="Chat watching: Pilot reads the open chat and replies to each new message once, then waits for the next one.">
+                <button
+                  className={`jv-vis-pill ${watch.on ? 'jv-on' : ''}`}
+                  onClick={toggleWatch}
+                  aria-pressed={watch.on}
+                >
+                  <Eye size={16} aria-hidden /> {watch.on ? `${tr("Chat watching")} · ${watch.status.slice(0, 28)}` : tr("Chat watching")}
                 </button>
               </Tip>
             )}

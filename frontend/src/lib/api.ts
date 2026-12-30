@@ -1309,8 +1309,9 @@ export interface ConnectionSettings {
    * vision list and the local model rule, as before). */
   vision: { provider: string; model: string };
   /** Pilot switches (1.4.2): confirmations before acting, and muting the
-   * spoken step announcements. Absent on older servers = both off. */
-  pilot?: { confirm: boolean; muted: boolean };
+   * spoken step announcements; chat watching added later. Absent on older
+   * servers = all off. */
+  pilot?: { confirm: boolean; muted: boolean; watch?: boolean };
   slovak: boolean;
   gmail_address: string;
   gmail_password_set: boolean;
@@ -1337,6 +1338,7 @@ export interface ConnectionSave {
   vision_model?: string;
   pilot_confirm?: boolean;
   pilot_muted?: boolean;
+  pilot_watch?: boolean;
   slovak?: boolean;
   gmail_address?: string;
   gmail_app_password?: string | null;

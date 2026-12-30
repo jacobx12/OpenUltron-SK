@@ -152,6 +152,7 @@ def connection_state(values: dict[str, str] | None = None) -> dict:
         "pilot": {
             "confirm": v.get("ULTRON_PILOT_CONFIRM") == "1",
             "muted": v.get("ULTRON_PILOT_MUTED") == "1",
+            "watch": v.get("ULTRON_PILOT_WATCH") == "1",
         },
         "gmail_address": v.get("GMAIL_ADDRESS", ""),
         "gmail_password_set": bool(gmail_password),
@@ -196,6 +197,7 @@ class ConnectionSave(BaseModel):
     slovak: bool | None = None
     pilot_confirm: bool | None = None
     pilot_muted: bool | None = None
+    pilot_watch: bool | None = None
     gmail_address: str | None = None
     gmail_app_password: str | None = None  # None keeps, "" clears
     ollama_fallback: str | None = None
@@ -340,6 +342,8 @@ def apply_save(values: dict[str, str], save: ConnectionSave) -> dict[str, str]:
         v["ULTRON_PILOT_CONFIRM"] = "1" if save.pilot_confirm else ""
     if save.pilot_muted is not None:
         v["ULTRON_PILOT_MUTED"] = "1" if save.pilot_muted else ""
+    if save.pilot_watch is not None:
+        v["ULTRON_PILOT_WATCH"] = "1" if save.pilot_watch else ""
     if save.gmail_address is not None:
         v["GMAIL_ADDRESS"] = save.gmail_address.strip()
     if save.gmail_app_password is not None:
@@ -387,6 +391,10 @@ def save_connection_settings(save: ConnectionSave) -> dict:
         raise HTTPException(status_code=422, detail=str(e)) from e
     first_run.write_keys(after)
     _sync_environ(before, after)
+    if save.pilot_watch:
+        from ultron.server import chat_watch
+
+        chat_watch.kick()  # the loop idles until Pilot itself is on
     restart_for = (
         ["voice"]
         if any(before.get(k, "") != after.get(k, "") for k in SLOVAK_VALUES)

@@ -121,16 +121,20 @@ function TestResultLine({ result }: { result: ConnectionTestResult }) {
 type Catalog = { source: 'live' | 'known' | 'none'; models: ConnectionModel[] };
 
 /** The Pilot switches as the settings state carries them; a missing
- * `pilot` field (older server) means both off. */
+ * `pilot` field (older server) means all off. */
 export function pilotFromSettings(s: {
-  pilot?: { confirm: boolean; muted: boolean };
-}): { confirm: boolean; muted: boolean } {
-  return { confirm: s.pilot?.confirm ?? false, muted: s.pilot?.muted ?? false };
+  pilot?: { confirm: boolean; muted: boolean; watch?: boolean };
+}): { confirm: boolean; muted: boolean; watch: boolean } {
+  return {
+    confirm: s.pilot?.confirm ?? false,
+    muted: s.pilot?.muted ?? false,
+    watch: s.pilot?.watch ?? false,
+  };
 }
 
 /** The Pilot switches as the save payload names them. */
-export function pilotSaveFields(confirm: boolean, muted: boolean) {
-  return { pilot_confirm: confirm, pilot_muted: muted };
+export function pilotSaveFields(confirm: boolean, muted: boolean, watch = false) {
+  return { pilot_confirm: confirm, pilot_muted: muted, pilot_watch: watch };
 }
 
 /** The same switch the Slovak row uses. */
@@ -174,6 +178,7 @@ export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (ena
   const [slovak, setSlovak] = useState(false);
   const [pilotConfirm, setPilotConfirm] = useState(false);
   const [pilotMuted, setPilotMuted] = useState(false);
+  const [pilotWatch, setPilotWatch] = useState(false);
   const [gmailAddress, setGmailAddress] = useState('');
   const [gmailPassword, setGmailPassword] = useState('');
   const [showGmailPassword, setShowGmailPassword] = useState(false);
@@ -203,6 +208,7 @@ export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (ena
     const pilot = pilotFromSettings(s);
     setPilotConfirm(pilot.confirm);
     setPilotMuted(pilot.muted);
+    setPilotWatch(pilot.watch);
     setGmailAddress(s.gmail_address);
     setGmailPassword('');
     setLocalVisionModel(s.ollama.vision_model);
@@ -352,7 +358,7 @@ export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (ena
           ? apiBase.trim()
           : undefined,
         slovak,
-        ...pilotSaveFields(pilotConfirm, pilotMuted),
+        ...pilotSaveFields(pilotConfirm, pilotMuted, pilotWatch),
         gmail_address: gmailAddress.trim(),
         gmail_app_password: gmailPassword.trim() ? gmailPassword.trim() : null,
         ollama_vision_model: localVisionModel,
@@ -761,6 +767,19 @@ export function AiConnectionSettings({ onSlovakChange }: { onSlovakChange?: (ena
           on={pilotMuted}
           onToggle={() => setPilotMuted(!pilotMuted)}
           label={tr('Mute Pilot announcements')}
+        />
+      </Row>
+
+      <Row
+        label={tr('Watch the conversation and reply')}
+        description={tr(
+          'Pilot reads the open chat and replies to each new message once, then waits for the next one',
+        )}
+      >
+        <Switch
+          on={pilotWatch}
+          onToggle={() => setPilotWatch(!pilotWatch)}
+          label={tr('Watch the conversation and reply')}
         />
       </Row>
 

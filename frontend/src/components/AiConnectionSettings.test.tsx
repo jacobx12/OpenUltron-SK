@@ -183,42 +183,61 @@ describe('connection settings API', () => {
 describe('Pilot switches (PC 1.4.2)', () => {
   it('loads the pilot state from the settings response', async () => {
     fetchMock.mockResolvedValue(
-      jsonResponse({ ...STATE, pilot: { confirm: true, muted: true } }),
+      jsonResponse({ ...STATE, pilot: { confirm: true, muted: true, watch: true } }),
     );
     const { getConnectionSettings } = await import('../lib/api');
     const state = await getConnectionSettings();
-    expect(state.pilot).toEqual({ confirm: true, muted: true });
+    expect(state.pilot).toEqual({ confirm: true, muted: true, watch: true });
     const { pilotFromSettings } = await import('./AiConnectionSettings');
-    expect(pilotFromSettings(state)).toEqual({ confirm: true, muted: true });
+    expect(pilotFromSettings(state)).toEqual({
+      confirm: true,
+      muted: true,
+      watch: true,
+    });
   });
 
-  it('defaults both pilot switches to off when the field is missing', async () => {
+  it('defaults all pilot switches to off when the field is missing', async () => {
     const { pilotFromSettings } = await import('./AiConnectionSettings');
     expect(pilotFromSettings(STATE as never)).toEqual({
       confirm: false,
       muted: false,
+      watch: false,
     });
     expect(pilotFromSettings({ pilot: undefined })).toEqual({
       confirm: false,
       muted: false,
+      watch: false,
+    });
+    // An older server's pilot field without `watch`: watching stays off.
+    expect(pilotFromSettings({ pilot: { confirm: true, muted: true } })).toEqual({
+      confirm: true,
+      muted: true,
+      watch: false,
     });
   });
 
-  it('saves both pilot fields in the save payload', async () => {
+  it('saves all pilot fields in the save payload', async () => {
     fetchMock.mockResolvedValue(jsonResponse(STATE));
     const { pilotSaveFields } = await import('./AiConnectionSettings');
     expect(pilotSaveFields(true, false)).toEqual({
       pilot_confirm: true,
       pilot_muted: false,
+      pilot_watch: false,
+    });
+    expect(pilotSaveFields(false, false, true)).toEqual({
+      pilot_confirm: false,
+      pilot_muted: false,
+      pilot_watch: true,
     });
     const { saveConnectionSettings } = await import('../lib/api');
-    await saveConnectionSettings({ ...pilotSaveFields(true, true) });
+    await saveConnectionSettings({ ...pilotSaveFields(true, true, true) });
     const [url, init] = fetchMock.mock.calls[0];
     expect(String(url)).toContain('/v1/settings/connection');
     expect(init?.method).toBe('POST');
     const body = JSON.parse(String(init?.body));
     expect(body.pilot_confirm).toBe(true);
     expect(body.pilot_muted).toBe(true);
+    expect(body.pilot_watch).toBe(true);
   });
 });
 
