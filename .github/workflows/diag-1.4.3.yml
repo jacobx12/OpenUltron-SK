@@ -6,6 +6,9 @@ name: Diag 1.4.3 tests
 
 on:
   workflow_dispatch:
+  push:
+    branches: [diag-1.4.3-tests]
+    paths: [".github/workflows/diag-1.4.3.yml", "scripts/diag_143_run.py", "scripts/diag_143_harness.py"]
 
 permissions:
   contents: read
