@@ -97,6 +97,8 @@ which builds the release APK on a GitHub runner and attaches it to the release:
 The PC app (Python, in `src/`) runs from source with `uv` and Node.js — see
 `Start Ultron.cmd` and the docs in `docs/`.
 
+On Windows, the easiest way is to double-click **NAINSTALUJ-A-SPUSTI.cmd**: it checks the prerequisites (uv and Node.js), runs the installation via INSTALOVAT.cmd and then starts the app via SPUSTIT.cmd.
+
 ## Po slovensky
 
 OpenUltron SK je komunitná edícia asistenta OpenUltron s **kompletnou

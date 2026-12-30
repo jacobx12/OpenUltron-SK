@@ -8,6 +8,8 @@ Stiahni si [aktuálne zdrojové súbory](https://github.com/jacobx12/OpenUltron-
 
 ## Prvé spustenie na Windows 10 alebo 11 (x64)
 
+Najjednoduchšia cesta je dvojklik na **NAINSTALUJ-A-SPUSTI.cmd**: sám skontroluje potrebné nástroje (uv a Node.js), spustí inštaláciu cez INSTALOVAT.cmd a nakoniec program spustí cez SPUSTIT.cmd. Kroky nižšie použi vtedy, ak chceš inštaláciu prejsť ručne po častiach.
+
 1. Ukonči starú verziu cez ikonu pri hodinách. Rozbaľ **celý ZIP** do nového krátkeho priečinka, napríklad do `C:\Ultron`. Otvor priečinok, v ktorom vidíš súbor `INSTALOVAT.cmd`. Nič nekopíruj do starého projektu. Obe verzie štandardne zdieľajú nastavenia v `%USERPROFILE%\.openjarvis`. Ak ich chceš uchovať oddelene, pozri nižšie.
 2. Dvakrát klikni na **INSTALOVAT.cmd**. Skript skontroluje uv a Node.js, cez uv pripraví Python 3.12 a knižnice, cez npm rozhranie, pri dostupnom Rust zostaví pamäťový modul a nakoniec otestuje lokálny hlas. Potrebuje internet. Pri prvom spustení sa môžu doťahovať aj hlasové modely.
 3. Ak chýba uv alebo Node.js, otvor CMD a spusti nasledujúce príkazy pre chýbajúce programy. Potom zatvor CMD a znova spusti **INSTALOVAT.cmd**.
