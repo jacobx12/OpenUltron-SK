@@ -63,7 +63,6 @@ const makeHelp = (): [title: string, text: string, say?: string][] => [
 const WEB_HELP = ['Talk to it', 'Show it something']; // the rest needs the Android app
 
 type Props = {
-  onTeam?: () => void;
   page: SettingsPage;
   onPage: (p: SettingsPage | null) => void;
   settings: Settings;
@@ -120,7 +119,6 @@ export function PhoneSettings(p: Props) {
           <>
             <Card>
               {!web && <Row icon={KeyRound} name={tr("AI and keys")} now={clouds.join(', ') || (gemma?.state === 'ready' ? tr("Gemma on this phone") : tr("Add a free key"))} onClick={() => go('ai')} />}
-              {p.onTeam && <Row icon={MessageSquareText} name={tr("Agent team")} now={tr("Models and API")} onClick={p.onTeam} />}
               <Row icon={Monitor} name={tr("Your PC")} now={!web && link.standalone ? tr("Not used") : p.linked ? tr("Linked") : (web || link.address) && link.key ? tr("Not answering") : tr("Not linked yet")} onClick={() => go('pc')} />
             </Card>
             <Card>

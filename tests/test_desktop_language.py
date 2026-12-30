@@ -57,21 +57,3 @@ def test_mouth_speaks_sentences_in_any_script(text, spoken):
     mouth.q, mouth.gen = ultron_desktop.queue.Queue(), 0
     mouth.say(text)
     assert (not mouth.q.empty()) == spoken
-
-
-def test_system_prompt_with_slovak_reply_language(monkeypatch):
-    monkeypatch.setenv("ULTRON_REPLY_LANGUAGE", "Slovak")
-    assert ultron_desktop.Brain.system_prompt().endswith(
-        "Always reply in Slovak, whatever language the request is in."
-    )
-
-
-def test_slovak_orb_phrases(monkeypatch):
-    monkeypatch.setenv("ULTRON_STT_LANGUAGE", "sk")
-    assert ultron_desktop._yes_sir() == "Áno, pane?"
-    assert "kalendár" in ultron_desktop._stt_hints()
-    assert ultron_desktop._STOP.match("zastav")
-    assert ultron_desktop._STOP.match("ticho")
-    assert ultron_desktop._LEARN.search("nauč sa môj hlas")
-    monkeypatch.setenv("ULTRON_STT_LANGUAGE", "en")
-    assert ultron_desktop._yes_sir() == "Yes, sir?"

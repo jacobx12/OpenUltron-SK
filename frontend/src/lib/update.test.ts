@@ -67,11 +67,15 @@ it('looks by itself every six hours, and asks again a day after "Later"', () => 
   expect(mayAsk('1.0.5')).toBe(true);
 });
 
-it('the Slovak fork never offers the original APK as an update', async () => {
-  let fetched = false;
-  vi.stubGlobal('fetch', async () => { fetched = true; return { ok: true, json: async () => [release('android-v9.9.9', 'U-arm64.apk')] }; });
-  expect(await findUpdate({ ...phone, ready: '' })).toBeNull();
-  expect(fetched).toBe(false); // it does not even ask GitHub
-  store.set('ultron.update.found', JSON.stringify({ version: '9.9.9' }));
+it('a failed look is not remembered as done', async () => {
+  vi.stubGlobal('fetch', async () => ({ ok: false, status: 403 }));
+  await expect(findUpdate({ ...phone, ready: '' })).rejects.toThrow('403');
+  expect(checkIsDue()).toBe(true);
+  vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => [release('android-v1.0.5', 'U-arm64.apk')] }));
+  expect((await findUpdate({ ...phone, ready: '' }))?.version).toBe('1.0.5');
+  expect(checkIsDue()).toBe(false);
+  expect(lastFound(phone)?.version).toBe('1.0.5'); // after a restart too
+  expect(lastFound({ version: '1.0.5-test' })).toBeNull(); // installed
+  store.set('ultron.update.found', '{broken');
   expect(lastFound(phone)).toBeNull();
 });

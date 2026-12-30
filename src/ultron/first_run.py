@@ -191,40 +191,17 @@ def key_refused(r: httpx.Response) -> bool:
 
 def check_key(base: str, key: str, model: str = "") -> bool | None:
     """True: the provider accepts the key. False: it refuses it. None: can't tell
-    (offline, or the provider has no models list).
-
-    The probe asks the way the app itself asks — a real, tiny completion with
-    a message in it. The old probe sent an empty ``{"model": ...}`` body,
-    which no part of the app ever sends, and gateways answer it
-    inconsistently: a working OpenRouter key was reported refused by the
-    setups while the same key answered fine in the app (measured live: a
-    valid key gets a 400 for the empty body, a 200 for a real message). Only
-    a 401, or a 400 that names the key, proves refusal here; a 403/404/429
-    from the completion says the model or the gateway objected, not that the
-    key is bad, so it reads as "can't tell"."""
+    (offline, or the provider has no models list)."""
     base, auth = base.rstrip("/"), {"Authorization": f"Bearer {key}"}
     try:
         r = httpx.get(f"{base}/models", headers=auth, timeout=8)
         if r.is_success and model:
-            # NVIDIA and OpenRouter list their models for any key (issue #309). A real
+            # NVIDIA and OpenRouter list their models for any key (issue #309). An empty
             # request is refused for a bad key, and costs nothing for a good one.
-            chat = httpx.post(
-                f"{base}/chat/completions",
-                headers=auth,
-                json={
-                    "model": model,
-                    "messages": [{"role": "user", "content": "ping"}],
-                    "max_tokens": 1,
-                },
-                timeout=20,
-            )
-            if chat.is_success:
-                return True
-            if chat.status_code == 401:
+            url = f"{base}/chat/completions"
+            chat = httpx.post(url, headers=auth, json={"model": model}, timeout=8)
+            if key_refused(chat):
                 return False
-            if chat.status_code == 400 and key_refused(chat):
-                return False  # Google naming the key itself (#355)
-            return None
     except httpx.HTTPError:
         return None
     if key_refused(r):
@@ -237,32 +214,6 @@ class LocalModel:
     name: str
     size_gb: float
     vision: bool | None  # can it read images? None: this Ollama doesn't say
-
-
-def cloud_only(values: dict[str, str]) -> bool:
-    """A cloud-only setup (PC 1.4.2): no switched-on local brain in the
-    stored chain, and a cloud vision model picked (ULTRON_VISION_PROVIDER +
-    ULTRON_VISION_CLOUD_MODEL). In this mode nothing may call Ollama: no
-    local answers, no local screen reading, no startup probe of it. A setup
-    with no stored chain is the legacy one — it carries the local fallback,
-    so it is never cloud-only."""
-    try:
-        slots = json.loads(values.get("ULTRON_BRAINS", "") or "")
-    except (TypeError, ValueError):
-        return False
-    if not isinstance(slots, list) or not slots:
-        return False
-    for slot in slots:
-        if (
-            isinstance(slot, dict)
-            and str(slot.get("provider", "")).strip().lower() == "local"
-            and slot.get("enabled", True)
-        ):
-            return False
-    return bool(
-        values.get("ULTRON_VISION_PROVIDER", "").strip()
-        and values.get("ULTRON_VISION_CLOUD_MODEL", "").strip()
-    )
 
 
 def ollama_url(text: str | None = None) -> str:
@@ -374,66 +325,6 @@ def omniroute_installed() -> bool:
     if appdata and (Path(appdata) / "npm" / "omniroute.cmd").exists():
         return True
     return shutil.which("omniroute") is not None
-
-
-def fold_chain_pick(
-    v: dict[str, str],
-    provider: str,
-    model: str | None,
-    local_model: str | None,
-) -> bool:
-    """Fold a setup wizard's answers into the stored brain chain in *v*
-    (in place). True when a chain was stored and now carries the answers.
-
-    The chain is the one source of truth (PC 1.4.2): a wizard may change
-    only what it asks — the AI it asked about becomes slot 1 (the rest of
-    the chain keeps its places, no duplicate), the local model it asked
-    about renames the chain's local slot, and a "local only" answer keeps
-    only the local slot(s). The legacy keys are then re-derived FROM the
-    chain (chain → legacy, the only direction legacy sync may run), so a
-    later migration can never rebuild the chain out of stale legacy keys
-    and undo what the user saved in Settings. No model is invented here:
-    an answer left empty stays an empty slot model, never the provider's
-    default."""
-    from ultron.server.ultron_brain import LOCAL_PROVIDER, MAX_BRAINS, parse_chain
-
-    slots = parse_chain(v.get("ULTRON_BRAINS", ""))
-    if slots is None:
-        return False
-    if provider == "" and model is None:
-        # "Local only": no cloud brain at all — the local slot(s) are the chain.
-        slots = [s for s in slots if s["provider"] == LOCAL_PROVIDER] or [
-            {
-                "provider": LOCAL_PROVIDER,
-                "model": local_model or "",
-                "enabled": True,
-            }
-        ]
-    elif provider or model is not None:
-        first = {"provider": provider, "model": model or "", "enabled": True}
-        rest = [
-            s
-            for s in slots
-            if not (s["provider"] == first["provider"] and s["model"] == first["model"])
-        ]
-        slots = [first, *rest][:MAX_BRAINS]
-    if local_model:
-        done = False
-        folded = []
-        for s in slots:
-            if s["provider"] == LOCAL_PROVIDER and not done:
-                s = {**s, "model": local_model}
-                done = True
-            folded.append(s)
-        slots = folded
-    v["ULTRON_BRAINS"] = json.dumps(slots, ensure_ascii=False)
-    cloud = next((s for s in slots if s["provider"] != LOCAL_PROVIDER), None)
-    v["ULTRON_PROVIDER"] = cloud["provider"] if cloud else ""
-    v["ULTRON_BRAIN_MODEL"] = cloud["model"] if cloud else ""
-    local = next((s for s in slots if s["provider"] == LOCAL_PROVIDER), None)
-    if local is not None:
-        v["OMNIROUTE_LOCAL_FALLBACK"] = local["model"]
-    return True
 
 
 # -- the questions ------------------------------------------------------------------
@@ -745,17 +636,6 @@ def run(
         choice = _ai(ask, secret, say, v)
         _ollama(ask, say, v, local_only=not choice.provider and not choice.omniroute)
         _extras(ask, secret, say, v)
-        # A stored brain chain stays the setup (PC 1.4.2): the answers
-        # above were written to the legacy keys, so fold them into the
-        # chain and let the legacy keys follow it — never the reverse.
-        fold_chain_pick(
-            v,
-            choice.provider,
-            v.get("ULTRON_BRAIN_MODEL", "")
-            if (choice.provider or choice.omniroute)
-            else None,
-            v.get("OMNIROUTE_LOCAL_FALLBACK", "").strip() or None,
-        )
     except (Skip, KeyboardInterrupt, EOFError):
         say("")
         say("Setup skipped.")

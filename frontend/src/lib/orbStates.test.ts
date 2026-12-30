@@ -74,16 +74,6 @@ describe('splitStatusFrames', () => {
     expect(b.events).toEqual([{ type: 'tool', name: 'x', phase: 'end' }]);
   });
 
-  it('takes a voice frame out of the text as an event', () => {
-    const out = splitStatusFrames('Working on it. \x1e{"type":"voice","speak":false}\nStill working.');
-    expect(out.text).toBe('Working on it. Still working.');
-    expect(out.events).toEqual([{ type: 'voice', speak: false }]);
-    expect(out.rest).toBe('');
-    const back = splitStatusFrames('\x1e{"type":"voice","speak":true}\nDone.');
-    expect(back.text).toBe('Done.');
-    expect(back.events).toEqual([{ type: 'voice', speak: true }]);
-  });
-
   it('drops a malformed frame instead of speaking it', () => {
     expect(splitStatusFrames('a\x1e{oops\nb')).toEqual({ text: 'ab', events: [], rest: '' });
   });

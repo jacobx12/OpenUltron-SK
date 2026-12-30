@@ -29,18 +29,15 @@ export const pilotRoutes = (link: PhoneLink, pc = pcKeys()) =>
   );
 
 /** Does the request; resolves to what Ultron says at the end. */
-export async function fly(request: string, link: PhoneLink, signal: AbortSignal, lang = ''): Promise<string> {
-  const sk = lang === 'sk-SK';
+export async function fly(request: string, link: PhoneLink, signal: AbortSignal): Promise<string> {
   const ways = pilotRoutes(link);
-  if (!ways.length) return sk ? 'Pilot potrebuje AI kľúč. Pridaj si zadarmo jeden v Nastaveniach.' : 'Pilot needs an AI key. Add a free one in Settings.';
+  if (!ways.length) return 'Pilot needs an AI key. Add a free one in Settings.';
   const halt = () => void invoke('plugin:ultronpilot|halt').catch(() => undefined);
   signal.addEventListener('abort', halt);
   try {
-    return (await invoke<{ said: string }>('plugin:ultronpilot|fly', { request, routes: ways, lang })).said;
+    return (await invoke<{ said: string }>('plugin:ultronpilot|fly', { request, routes: ways })).said;
   } catch (e) {
-    return errorText(e) === 'off'
-      ? sk ? 'Pilot je vypnutý v nastaveniach prístupnosti Androidu.' : 'Pilot is switched off in Android’s Accessibility settings.'
-      : sk ? 'Pilot sa nepodarilo spustiť. Skontroluj si AI kľúč v Nastaveniach.' : 'Pilot couldn’t start. Check your AI key in Settings.';
+    return errorText(e) === 'off' ? 'Pilot is switched off in Android’s Accessibility settings.' : 'Pilot couldn’t start. Check your AI key in Settings.';
   } finally {
     signal.removeEventListener('abort', halt);
   }

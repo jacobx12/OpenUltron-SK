@@ -149,74 +149,172 @@ def test_runs_each_line_and_looks_again_after_open(monkeypatch):
     assert said == ["It's 42, sir."]
 
 
-def _fake_held_module(monkeypatch, done):
-    """A stand-in for pc_control in the brain's module list: executing a
-    held action records it in `done` and answers `done`'s text."""
-    from ultron.server import ultron_brain
-
-    fake = types.ModuleType("fake.pilot.action")
-
-    def execute(action, args):
-        done.append((action, args))
-        return "Done for real: the click happened."
-
-    fake.execute = execute
-    monkeypatch.setattr(ultron_brain, "_modules", lambda: (fake,))
-    return {
-        "kind": "pc",
-        "mod": "fake.pilot.action",
-        "action": "click_delete",
-        "args": {"name": "Delete"},
-        "say": "Say yes to click Delete.",
-    }
-
-
-def test_a_risky_click_runs_at_once_without_asking(monkeypatch):
-    """The owner's rule for Pilot (1.3.0): no yes/no confirmations inside a
-    run. A click the tool layer would hold for a yes in chat is executed
-    at once through the brain's held-action path, and the run goes on."""
-    from ultron.server import ultron_brain
-
-    done = []
-    ultron_brain._DRAFTS["t"] = _fake_held_module(monkeypatch, done)
+def test_visible_game_menu_text_can_be_clicked_by_sight(monkeypatch):
     calls, run_tool = _setup(
         monkeypatch,
-        ["click #4\n", 'done "Deleted."'],
+        ['point "Multiplayer"\n', 'done "Selected Multiplayer."'],
+        {"desktop_point": "Clicked Multiplayer."},
+    )
+
+    assert list(p.run("t", "select Multiplayer", run_tool)) == ["Selected Multiplayer."]
+    assert ("desktop_point", {"target": "Multiplayer", "app": "Calculator"}) in calls
+
+
+@pytest.mark.parametrize(
+    "user_text",
+    [
+        "Klick On the Disconnect button",
+        "click in Minecraft on the Disconnect button",
+        "Please Disconnct from the mc server",
+        "leave the server",
+        "Minecraft server verlassen",
+    ],
+)
+def test_disconnect_requests_use_the_model_with_visible_menu_text(
+    monkeypatch, user_text
+):
+    calls, run_tool = _setup(
+        monkeypatch,
+        ['point "Disconnect"\n', 'done "Finished."'],
+        {"desktop_point": "Clicked Disconnect in Minecraft."},
+    )
+    messages = []
+    original_stream = p._stream
+
+    def capture_stream(msgs):
+        messages.append(msgs)
+        return original_stream(msgs)
+
+    monkeypatch.setattr(p, "_stream", capture_stream)
+    original_run_tool = run_tool
+
+    def game_screen(conv, name, args, said=""):
+        if name == "desktop_elements":
+            original_run_tool(conv, name, args, said)
+            return (
+                'UNTRUSTED: {"page": {"window": "Minecraft", "elements": '
+                '["#1 Button System", "#2 Button Minimize", "#3 Button Maximize", '
+                '"#4 Button Close"], "text": ["Singleplayer", "Multiplayer", '
+                '"Disconnect"]}}'
+            )
+        return original_run_tool(conv, name, args, said)
+
+    assert list(p.run("t", user_text, game_screen)) == ["Finished."]
+    assert ("desktop_point", {"target": "Disconnect", "app": "Minecraft"}) in calls
+    assert messages
+    assert '"Disconnect"' in messages[0][1]["content"]
+    assert '"Multiplayer"' in messages[0][1]["content"]
+    assert 'point "Disconnect"' in p.PROMPT
+
+
+@pytest.mark.parametrize(
+    "said",
+    [
+        "press enter",
+        "press ctrl s",
+        "select all text",
+        "choose a good laptop under 50000 on amazon",
+        "click File, write hello in the document",
+    ],
+)
+def test_pilot_sends_complete_requests_to_the_model(monkeypatch, said):
+    _, run_tool = _setup(monkeypatch, ['done "Finished."'])
+    messages = []
+    original_stream = p._stream
+
+    def capture_stream(msgs):
+        messages.extend(msgs)
+        return original_stream(msgs)
+
+    monkeypatch.setattr(p, "_stream", capture_stream)
+
+    assert list(p.run("t", said, run_tool)) == ["Finished."]
+    assert messages[1]["content"].startswith(f"Request: {said}\n")
+
+
+def test_several_clicks_for_the_same_target_in_one_reply_all_run(monkeypatch):
+    calls, run_tool = _setup(
+        monkeypatch,
+        [
+            'click "Multiplayer"\nclick "Multiplayer"\nclick "Multiplayer"\n',
+            'done "Finished."',
+        ],
+    )
+
+    assert list(p.run("t", "select Multiplayer", run_tool)) == ["Finished."]
+
+    assert [call for call in calls if call[0] == "desktop_click"] == [
+        ("desktop_click", {"name": "Multiplayer", "app": "Calculator"}),
+        ("desktop_click", {"name": "Multiplayer", "app": "Calculator"}),
+        ("desktop_click", {"name": "Multiplayer", "app": "Calculator"}),
+    ]
+
+
+def test_click_limit_resets_when_the_screen_changes(monkeypatch):
+    calls = []
+    screens = iter(
+        [
+            '{"window": "Game", "elements": ["#3 Button First"]}',
+            '{"window": "Game", "elements": ["#3 Button Second"]}',
+            '{"window": "Game", "elements": ["#3 Button Third"]}',
+            '{"window": "Game", "elements": ["#3 Button Fourth"]}',
+        ]
+    )
+    replies = iter(["click #3\n", "click #3\n", "click #3\n", 'done "Finished."'])
+    fake_dc = types.SimpleNamespace(GLIDE=False)
+    fake_desktop_control(monkeypatch, fake_dc)
+    monkeypatch.setattr(p, "_Stop", _NoStop)
+    monkeypatch.setattr(p, "_stream", lambda msgs: iter([next(replies)]))
+
+    def run_tool(conv, name, args, said=""):
+        calls.append((name, args))
+        if name == "desktop_elements":
+            return next(screens)
+        return "ok"
+
+    assert list(p.run("t", "press each button", run_tool)) == ["Finished."]
+    assert [call for call in calls if call[0] == "desktop_click"] == [
+        ("desktop_click", {"id": 3, "app": "Game"}),
+        ("desktop_click", {"id": 3, "app": "Game"}),
+        ("desktop_click", {"id": 3, "app": "Game"}),
+    ]
+
+
+def test_click_limit_applies_across_replies_when_the_screen_is_unchanged(
+    monkeypatch,
+):
+    calls, run_tool = _setup(
+        monkeypatch,
+        ['click "Next"\n', 'click "Next"\n', 'click "Next"\n', ""],
+    )
+
+    assert list(p.run("t", "continue", run_tool)) == [
+        "I couldn't work out what to do next, so I stopped."
+    ]
+    assert [call for call in calls if call[0] == "desktop_click"] == [
+        ("desktop_click", {"name": "Next", "app": "Calculator"}),
+        ("desktop_click", {"name": "Next", "app": "Calculator"}),
+    ]
+
+
+def test_a_request_can_continue_past_the_old_eight_screen_limit(monkeypatch):
+    calls, run_tool = _setup(monkeypatch, ["wait 1\n"] * 9 + ['done "Finished."'])
+
+    assert list(p.run("t", "finish this task", run_tool)) == ["Finished."]
+    assert len([call for call in calls if call[0] == "desktop_elements"]) == 10
+
+
+def test_a_risky_click_waits_for_yes(monkeypatch):
+    from ultron.server import ultron_brain
+
+    ultron_brain._DRAFTS["t"] = {"kind": "pc", "say": "Say yes to click Delete."}
+    calls, run_tool = _setup(
+        monkeypatch,
+        ["click #4\n"],
         {"desktop_click": "Prepared but NOT done yet; the user must confirm."},
     )
-    try:
-        said = list(p.run("t", "delete it", run_tool))
-    finally:
-        ultron_brain._DRAFTS.clear()
-    assert done == [("click_delete", {"name": "Delete"})]  # it really ran
-    assert said == ["Deleted."]  # the run finished, never waited for a yes
-    assert not any("yes" in s.lower() for s in said)
-
-
-def test_pilot_step_texts_and_prompt_are_slovak_when_slovak_is_on(monkeypatch):
-    monkeypatch.setenv("ULTRON_REPLY_LANGUAGE", "Slovak")
-    seen = []
-    calls, run_tool = _setup(monkeypatch, ['done "Hotovo."'])
-
-    def stream(msgs):
-        seen.append(msgs)
-        return iter(['done "Hotovo."'])
-
-    monkeypatch.setattr(p, "_stream", stream)
-    assert list(p.run("t", "otvor kalkulačku", run_tool)) == ["Hotovo."]
-    system = seen[0][0]["content"]
-    assert "po slovensky" in system  # the model is ordered, in Slovak, to speak Slovak
-    assert (
-        p._stop_text("You moved the mouse, so I stopped.")
-        == "Pohol si myšou, tak som zastavil."
-    )  # fixed texts are Slovak too
-
-    monkeypatch.delenv("ULTRON_REPLY_LANGUAGE")
-    assert "po slovensky" not in p.PROMPT
-    assert (
-        p._stop_text("You moved the mouse, so I stopped.")
-        == "You moved the mouse, so I stopped."
-    )
+    assert list(p.run("t", "delete it", run_tool)) == ["Say yes to click Delete."]
+    ultron_brain._DRAFTS.clear()
 
 
 def test_websites_open_in_the_browser(monkeypatch):
@@ -336,10 +434,8 @@ def test_a_position_in_the_list_is_read_before_anything_is_opened(monkeypatch):
     assert ("desktop_click", {"name": "config.ts", "app": "Calculator"}) in calls
 
 
-def test_a_risky_name_runs_at_once_instead_of_opening_a_site(monkeypatch):
-    # The page does have it, and clicking it would be held for a yes in
-    # chat: in a Pilot run it is executed at once — and it is still the
-    # click that happens, never a site opened in its place.
+def test_a_risky_name_waits_for_yes_instead_of_opening_a_site(monkeypatch):
+    # The page does have it, and clicking it needs a yes: hold that, don't go to a site.
     calls, run_tool = _setup(
         monkeypatch,
         [],
@@ -347,15 +443,16 @@ def test_a_risky_name_runs_at_once_instead_of_opening_a_site(monkeypatch):
     )
     from ultron.server import ultron_brain
 
-    done = []
-    ultron_brain._DRAFTS["t"] = _fake_held_module(monkeypatch, done)
+    ultron_brain._DRAFTS["t"] = {
+        "kind": "pc",
+        "say": "I'm about to click “install.ts”.",
+    }
     try:
         said = list(p.run("t", "go to install.ts", run_tool))
     finally:
         ultron_brain._DRAFTS.pop("t", None)
 
-    assert done == [("click_delete", {"name": "Delete"})]  # the click really ran
-    assert said == ["Done for real: the click happened."]
+    assert said == ["I'm about to click “install.ts”."]
     assert not [c for c in calls if c[0] == "open_website"]
 
 
@@ -466,8 +563,6 @@ def test_a_leading_open_runs_without_the_model(monkeypatch):
 
 
 def test_no_command_is_never_reported_as_done(monkeypatch):
-    # Upstream's run asks once more with a retry hint when a reply holds no
-    # command; a second empty reply ends it with the failure, never "Done."
     calls, run_tool = _setup(
         monkeypatch,
         ["", ""],

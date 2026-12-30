@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import ctypes
-import json
 import ntpath
 import os
 import re
@@ -31,7 +30,7 @@ from pathlib import Path
 
 import httpx
 
-from ultron import first_run, simple_setup, slovak
+from ultron import first_run
 from ultron.core.paths import get_config_dir
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -125,7 +124,7 @@ class Check:
 
 
 def say(text: str = "") -> None:
-    print(slovak.label(text) if text else text, flush=True)
+    print(text, flush=True)
 
 
 # -- checks -------------------------------------------------------------------------
@@ -162,11 +161,6 @@ def check_ai(keys: dict[str, str]) -> list[Check]:
 def check_local(keys: dict[str, str]) -> list[Check]:
     """The Ollama Ultron will use (the keys file's OLLAMA_HOST wins, as in the app)
     and its two models: the one that answers, and the one that reads the screen."""
-    if first_run.cloud_only(keys):
-        # Cloud-only (1.4.2): the local model is switched off on purpose, so
-        # a missing Ollama is the setup working as chosen — a neutral line,
-        # not a [!] warning, and Ollama isn't even probed.
-        return [Check(True, "Lokálny model vypnutý (len cloud): Ollama sa nekontroluje")]
     setup = f"run: {first_run.SETUP_HINT}"
     found = []
     saved = keys.get("OLLAMA_HOST", "")
@@ -227,71 +221,6 @@ def report(checks: list[Check]) -> None:
         say(f"  [{'OK' if c.ok else '!'}] {c.text}")
         if c.fix:
             say(f"       Fix: {c.fix}")
-
-
-# -- the models this start will use ----------------------------------------------
-
-NOT_SET = "nenastavené"
-
-
-def model_summary(keys: dict[str, str]) -> list[str]:
-    """Exactly which models this start deploys, read from the keys file —
-    never a hard-coded list: a part that isn't configured says
-    „nenastavené" instead of borrowing a value from somewhere."""
-
-    def val(key: str) -> str:
-        return keys.get(key, "").strip() or NOT_SET
-
-    def chain() -> str:
-        """The brain chain (1.3.0) as one line, when one is stored: the
-        brains in order, a switched-off one marked — the start deploys
-        exactly this, not the single legacy provider under it."""
-        try:
-            slots = json.loads(keys.get("ULTRON_BRAINS", ""))
-        except (TypeError, ValueError):
-            return ""
-        if not isinstance(slots, list):
-            return ""
-        parts = []
-        for slot in slots:
-            if not isinstance(slot, dict):
-                continue
-            name = str(slot.get("provider", "")).strip()
-            label = "lokálne" if name == "local" else (name or "omniroute")
-            model = str(slot.get("model", "")).strip() or NOT_SET
-            parts.append(f"{label} · {model}" + ("" if slot.get("enabled", True) else " (vypnutý)"))
-        return " → ".join(parts)
-
-    provider = keys.get("ULTRON_PROVIDER", "").strip()
-    brain = chain() or (
-        f"{provider} · {val('ULTRON_BRAIN_MODEL')}" if provider else NOT_SET
-    )
-    vision_provider = keys.get("ULTRON_VISION_PROVIDER", "").strip()
-    vision_cloud = keys.get("ULTRON_VISION_CLOUD_MODEL", "").strip()
-    vision = (
-        f"{vision_provider} · {vision_cloud}"
-        if vision_provider and vision_cloud
-        else val("ULTRON_VISION_MODEL")
-    )
-    pilot_confirm = keys.get("ULTRON_PILOT_CONFIRM", "").strip() == "1"
-    pilot_muted = keys.get("ULTRON_PILOT_MUTED", "").strip() == "1"
-    stt_model = keys.get("ULTRON_DESKTOP_STT", "").strip()
-    stt_lang = keys.get("ULTRON_STT_LANGUAGE", "").strip()
-    stt = (f"Whisper {stt_model}" + (f" ({stt_lang})" if stt_lang else "")) if stt_model else NOT_SET
-    return [
-        f"  Mozog: {brain}",
-        f"  Lokálna záloha (Ollama): {'vypnutá (len cloud)' if first_run.cloud_only(keys) else val('OMNIROUTE_LOCAL_FALLBACK')}",
-        f"  Vision model (Pilot a čítanie obrazovky): {vision}",
-        f"  Rozpoznávanie reči: {stt}",
-        f"  Hlas: {val('ULTRON_VOICE')}",
-        f"  Pilot: potvrdzovania {'zapnuté' if pilot_confirm else 'vypnuté'}, hlásenia {'stíšené' if pilot_muted else 'nahlas'}",
-    ]
-
-
-def report_models(keys: dict[str, str]) -> None:
-    say("Nasadené modely:")
-    for line in model_summary(keys):
-        say(line)
 
 
 # -- a copy already running ---------------------------------------------------------
@@ -729,11 +658,6 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument(
         "--setup", action="store_true", help="ask the setup questions again"
     )
-    ap.add_argument(
-        "--simple-setup",
-        action="store_true",
-        help="the short Slovak setup: 3 questions, the rest fills itself in",
-    )
     ap.add_argument("--no-start", action="store_true", help="setup and checks only")
     ap.add_argument(
         "--shortcut",
@@ -748,30 +672,12 @@ def main(argv: list[str] | None = None) -> int:
         return create_shortcuts()
     interactive = sys.stdin is not None and sys.stdin.isatty()
     try:
-        if args.simple_setup and interactive:
-            simple_setup.run_simple_setup(say=say)
-        elif (
-            interactive
-            and os.environ.get("ULTRON_SK_START") == "1"
-            and not args.setup
-            and not first_run.keys_file().exists()
-        ):
-            from ultron import sk_setup
-            sk_setup.main()
-            first_run.ensure(interactive=False, say=lambda _text: None)
-        else:
-            first_run.ensure(
-                force=args.setup or args.simple_setup,
-                interactive=interactive,
-                say=say,
-            )
+        first_run.ensure(force=args.setup, interactive=interactive, say=say)
     except OSError as e:
         say(f"[X] Couldn't write the settings file: {e}")
         return 1
 
     keys = first_run.read_keys()
-    say("")
-    report_models(keys)
     say("")
     say("Checking...")
     report(check_ai(keys) + check_local(keys) + check_install())

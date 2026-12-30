@@ -253,32 +253,10 @@ export async function deleteModel(modelName: string): Promise<void> {
 
 const _CLOUD_PREFIXES = ['gpt-', 'o1-', 'o3-', 'o4-', 'claude-', 'gemini-', 'openrouter/'];
 
-/**
- * Preload a model into Ollama's memory. This belongs ONLY to real local
- * Ollama models: a cloud model sent here gets a 404 from Ollama, which the
- * palette used to surface as "Preload failed" for every catalog model of
- * every provider (PC 1.4.0, plan point E). The caller says what the model
- * is — `source` from the palette group it was picked in, and/or the list
- * of locally installed models. A model that is not in the local list is
- * treated as cloud (safer than a 404); the owner/prefix checks stay only
- * as a supplementary safeguard for callers that know nothing else.
- */
-export async function preloadModel(
-  modelName: string,
-  owner?: string,
-  opts: { source?: 'local' | 'cloud'; localModels?: Iterable<string> } = {},
-): Promise<void> {
-  if (opts.source === 'cloud') return;
-  if (opts.localModels !== undefined) {
-    // The local list decides outright: in it = a real Ollama model (even
-    // one whose name resembles a cloud prefix, e.g. gpt-oss), not in it
-    // = cloud, never preloaded.
-    if (!new Set(opts.localModels).has(modelName)) return;
-  } else if (opts.source !== 'local') {
-    // No source knowledge: supplementary safeguards only.
-    if (owner === 'litellm' || _CLOUD_PREFIXES.some(p => modelName.startsWith(p))) {
-      return;
-    }
+export async function preloadModel(modelName: string, owner?: string): Promise<void> {
+  // Cloud models don't need Ollama preloading
+  if (owner === 'litellm' || _CLOUD_PREFIXES.some(p => modelName.startsWith(p))) {
+    return;
   }
   // Trigger Ollama to load the model into memory (empty prompt, no generation).
   const ollamaUrl = 'http://127.0.0.1:11434';
@@ -407,20 +385,10 @@ export interface SpeechHealth {
   reason?: string;
 }
 
-function selectedSlovakVoice(): string {
-  try {
-    const s = JSON.parse(localStorage.getItem('ultron.settings') || '{}');
-    return s.lang === 'sk-SK' ? s.skVoice || 'lukas' : '';
-  } catch {
-    return '';
-  }
-}
-
 /** language: what to expect ('en'); left out, Whisper works it out, which takes longer. */
 export async function transcribeAudio(audioBlob: Blob, filename = 'recording.webm', language = ''): Promise<TranscriptionResult> {
   const formData = new FormData();
   formData.append('file', audioBlob, filename);
-  if (!language && selectedSlovakVoice()) language = 'sk';
   if (language) formData.append('language', language);
   const res = await apiFetch(`/v1/speech/transcribe`, {
     method: 'POST',
@@ -451,11 +419,10 @@ export async function synthesizeSpeech(
   text: string,
   opts: { voiceId?: string; speed?: number; signal?: AbortSignal } = {},
 ): Promise<Blob> {
-  const slovak_voice = opts.voiceId ? '' : selectedSlovakVoice();
-  const res = await apiFetch(slovak_voice ? '/v1/ultron/speak' : '/v1/speech/synthesize', {
+  const res = await apiFetch(`/v1/speech/synthesize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(slovak_voice ? { text, slovak_voice } : { text, voice_id: opts.voiceId, speed: opts.speed }),
+    body: JSON.stringify({ text, voice_id: opts.voiceId, speed: opts.speed }),
     signal: opts.signal,
   });
   if (!res.ok) {
@@ -472,10 +439,6 @@ export async function synthesizeSpeech(
 }
 
 export async function fetchTtsHealth(): Promise<TtsHealth> {
-  if (selectedSlovakVoice()) {
-    const r = await apiFetch('/v1/ultron/slovak');
-    return { available: r.ok, backend: 'Ultron', voice_id: selectedSlovakVoice() };
-  }
   const res = await apiFetch(`/v1/speech/tts/health`);
   if (!res.ok) return { available: false };
   return res.json();
@@ -1258,211 +1221,3 @@ export async function setInferenceSource(
 export const stageInferenceSource = (
   src: InferenceSource & { apiKey?: string },
 ): Promise<void> => setInferenceSource(src, { pending: true });
-
-// ---------------------------------------------------------------------------
-// AI and connection settings (the graphical setup; the server reads and
-// writes the same cloud-keys.env as the console setup, keys masked)
-// ---------------------------------------------------------------------------
-
-export interface ConnectionProvider {
-  name: string;
-  key_name: string;
-  key_set: boolean;
-  key_masked: string;
-  default_model: string;
-  recommended_model: string;
-  base_url: string;
-}
-
-export interface ConnectionExtraKey {
-  name: string;
-  key_name: string;
-  key_set: boolean;
-  key_masked: string;
-  base_url: string;
-  default_model: string;
-}
-
-export interface ConnectionBrain {
-  /** A provider name from ConnectionSettings.providers, "" for OmniRoute,
-   * or "local" for a local Ollama model — a brain like any other, which
-   * can be switched off or removed (there is no hard-wired fallback). */
-  provider: string;
-  model: string;
-  enabled: boolean;
-  /** The provider's own key state (empty for a local brain). */
-  key_set: boolean;
-  key_masked: string;
-  key_name: string;
-}
-
-export interface ConnectionSettings {
-  provider: string;
-  brain_model: string;
-  api_base: string;
-  providers: ConnectionProvider[];
-  extra_keys: ConnectionExtraKey[];
-  /** The brain chain (1.3.0): 1–5 brains in priority order. */
-  brains: ConnectionBrain[];
-  /** The vision model pick: a provider + a model that takes images; the
-   * key is that provider's own. Empty provider = not set (the built-in
-   * vision list and the local model rule, as before). */
-  vision: { provider: string; model: string };
-  /** Pilot switches (1.4.2): confirmations before acting, and muting the
-   * spoken step announcements. Absent on older servers = both off. */
-  pilot?: { confirm: boolean; muted: boolean };
-  slovak: boolean;
-  gmail_address: string;
-  gmail_password_set: boolean;
-  gmail_password_masked: string;
-  ollama: {
-    host: string;
-    reachable: boolean;
-    models: Array<{ name: string; size_gb: number; vision: boolean | null }>;
-    fallback: string;
-    vision_model: string;
-  };
-}
-
-export interface ConnectionSave {
-  provider?: string;
-  api_key?: string | null;
-  api_key_provider?: string;
-  atlascloud_api_key?: string | null;
-  brain_model?: string;
-  api_base?: string;
-  /** The whole brain chain, in order (1.3.0). */
-  brains?: Array<{ provider: string; model: string; enabled: boolean }>;
-  vision_provider?: string;
-  vision_model?: string;
-  pilot_confirm?: boolean;
-  pilot_muted?: boolean;
-  slovak?: boolean;
-  gmail_address?: string;
-  gmail_app_password?: string | null;
-  ollama_fallback?: string;
-  ollama_vision_model?: string;
-}
-
-export async function getConnectionSettings(): Promise<ConnectionSettings> {
-  const res = await apiFetch(`/v1/settings/connection`);
-  if (!res.ok) throw new Error(`Failed to read connection settings: ${res.status}`);
-  return res.json();
-}
-
-export interface ConnectionSaveResult extends ConnectionSettings {
-  /** What a save could not apply live: "voice" (Slovak listening + the
-   * spoken voice live in the desktop process) — everything else the
-   * running brain picks up at once. */
-  restart_needed_for: string[];
-}
-
-export async function saveConnectionSettings(
-  save: ConnectionSave,
-): Promise<ConnectionSaveResult> {
-  const res = await apiFetch(`/v1/settings/connection`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(save),
-  });
-  if (!res.ok) throw new Error(`Failed to save connection settings: ${res.status}`);
-  return res.json();
-}
-
-export interface ConnectionTestResult {
-  ok: boolean | null;
-  detail: string;
-  /** The model the verdict was measured with — "the key works" names it. */
-  model: string;
-  /** How long the probe took, in milliseconds. */
-  ms: number;
-}
-
-export async function testConnectionKey(test: {
-  provider: string;
-  api_key?: string;
-  model?: string;
-  /** Probe with a small test picture as well (a vision model pick). */
-  vision?: boolean;
-}): Promise<ConnectionTestResult> {
-  const res = await apiFetch(`/v1/settings/connection/test`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(test),
-  });
-  if (!res.ok) throw new Error(`Failed to test the key: ${res.status}`);
-  return res.json();
-}
-
-export interface ConnectionModel {
-  id: string;
-  name: string;
-  free: boolean;
-  price_label: string;
-  /** Whether the model takes images: true/false when the catalog says,
-   * null (or absent, for client-built entries) when it doesn't — the
-   * vision picker then keeps the model rather than guessing. */
-  vision?: boolean | null;
-}
-
-export interface ConnectionModels {
-  provider: string;
-  /** live: fetched from the provider just now; known: the app's own list;
-   * none: no honest list (the page keeps the plain text field). */
-  source: 'live' | 'known' | 'none';
-  models: ConnectionModel[];
-}
-
-export async function getConnectionModels(provider: string): Promise<ConnectionModels> {
-  const res = await apiFetch(
-    `/v1/settings/connection/models?provider=${encodeURIComponent(provider)}`,
-  );
-  if (!res.ok) throw new Error(`Failed to read the model list: ${res.status}`);
-  return res.json();
-}
-
-/**
- * Rebuild the command palette's cloud engine after a save, so the palette
- * routes with the new provider/model too. Best-effort by design: the brain
- * itself reads the saved settings live and needs no reload at all, so a
- * failure here must never fail the save.
- */
-export async function reloadCloudEngine(): Promise<boolean> {
-  try {
-    const res = await apiFetch(`/v1/cloud/reload`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({}),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-// ---------------------------------------------------------------------------
-// OpenRouter's public model catalog (for the free/price tags in the model
-// picker). Plain fetch: it is a public list, no key and no local-server auth
-// goes there. Prices come back per token, as strings.
-// ---------------------------------------------------------------------------
-
-export interface OpenRouterPrice {
-  prompt: number;
-  completion: number;
-}
-
-export async function fetchOpenRouterCatalog(): Promise<Record<string, OpenRouterPrice>> {
-  const res = await fetch('https://openrouter.ai/api/v1/models');
-  if (!res.ok) throw new Error(`Failed to read the OpenRouter catalog: ${res.status}`);
-  const data = await res.json();
-  const out: Record<string, OpenRouterPrice> = {};
-  for (const m of data?.data ?? []) {
-    if (typeof m?.id !== 'string') continue;
-    const prompt = Number(m?.pricing?.prompt);
-    const completion = Number(m?.pricing?.completion);
-    if (Number.isFinite(prompt) && Number.isFinite(completion)) {
-      out[m.id] = { prompt, completion };
-    }
-  }
-  return out;
-}

@@ -401,19 +401,11 @@ def test_check_key_reads_the_providers_answer(monkeypatch, status_code, verdict)
     assert REAL_CHECK_KEY("https://api.example.com/v1/", "k") is verdict
 
 
-@pytest.mark.parametrize(
-    ("chat", "verdict"), [(401, False), (200, True), (403, None), (400, None)]
-)
+@pytest.mark.parametrize(("chat", "verdict"), [(403, False), (401, False), (400, True)])
 def test_a_models_list_open_to_anyone_does_not_prove_the_key(
     monkeypatch, chat, verdict
 ):
-    """Issue #309: NVIDIA lists its models for any key, so a bad one looked good.
-
-    The probe is a real, tiny completion — the request shape the app itself
-    sends. A bad key still proves itself (401), but a 403 from the completion
-    no longer reads as a bad key: free-model gateways answer 403 for policy
-    or routing reasons while the key itself works in the app (the false
-    refusal the simple setup showed in 1.2.0), so it is "can't tell"."""
+    """Issue #309: NVIDIA lists its models for any key, so a bad one looked good."""
     asked = []
 
     def post(url, **kw):
@@ -423,16 +415,7 @@ def test_a_models_list_open_to_anyone_does_not_prove_the_key(
     monkeypatch.setattr(first_run.httpx, "get", lambda url, **kw: FakeResponse(200))
     monkeypatch.setattr(first_run.httpx, "post", post)
     assert REAL_CHECK_KEY("https://api.example.com/v1/", "k", "m") is verdict
-    assert asked == [
-        (
-            "https://api.example.com/v1/chat/completions",
-            {
-                "model": "m",
-                "messages": [{"role": "user", "content": "ping"}],
-                "max_tokens": 1,
-            },
-        )
-    ]
+    assert asked == [("https://api.example.com/v1/chat/completions", {"model": "m"})]
 
 
 @pytest.mark.parametrize(
@@ -449,19 +432,6 @@ def test_google_refuses_a_wrong_key_with_a_400(monkeypatch, text, verdict):
         first_run.httpx, "get", lambda url, **kw: FakeResponse(400, text=text)
     )
     assert REAL_CHECK_KEY("https://api.example.com/v1", "k", "m") is verdict
-
-
-def test_a_chat_400_that_names_the_key_still_proves_refusal(monkeypatch):
-    """A 400 whose words blame the key itself (#355) is a refusal even from
-    the completion probe; any other 400 is about the request, not the key."""
-    text = '{"error": {"message": "Please pass a valid API key"}}'
-    monkeypatch.setattr(
-        first_run.httpx, "get", lambda url, **kw: FakeResponse(200)
-    )
-    monkeypatch.setattr(
-        first_run.httpx, "post", lambda url, **kw: FakeResponse(400, text=text)
-    )
-    assert REAL_CHECK_KEY("https://api.example.com/v1", "k", "m") is False
 
 
 def test_setup_checks_the_key_with_the_providers_model(monkeypatch):

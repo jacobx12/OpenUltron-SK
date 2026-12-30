@@ -9,7 +9,7 @@ fn voice<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("ultronvoice")
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
-            _api.register_android_plugin("sk.openultron.app", "VoicePlugin")?;
+            _api.register_android_plugin("com.ultron.phone", "VoicePlugin")?;
             Ok(())
         })
         .build()
@@ -20,7 +20,7 @@ fn brain<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("ultronbrain")
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
-            _api.register_android_plugin("sk.openultron.app", "BrainPlugin")?;
+            _api.register_android_plugin("com.ultron.phone", "BrainPlugin")?;
             Ok(())
         })
         .build()
@@ -31,7 +31,7 @@ fn pilot<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("ultronpilot")
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
-            _api.register_android_plugin("sk.openultron.app", "PilotPlugin")?;
+            _api.register_android_plugin("com.ultron.phone", "PilotPlugin")?;
             Ok(())
         })
         .build()
@@ -42,7 +42,18 @@ fn command<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("ultroncommand")
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
-            _api.register_android_plugin("sk.openultron.app", "CommandPlugin")?;
+            _api.register_android_plugin("com.ultron.phone", "CommandPlugin")?;
+            Ok(())
+        })
+        .build()
+}
+
+/// Your notifications, once you allow it: read when you ask, answered after your yes.
+fn notice<R: Runtime>() -> TauriPlugin<R> {
+    Builder::new("ultronnotice")
+        .setup(|_app, _api| {
+            #[cfg(target_os = "android")]
+            _api.register_android_plugin("com.ultron.phone", "NoticePlugin")?;
             Ok(())
         })
         .build()
@@ -53,7 +64,7 @@ fn update<R: Runtime>() -> TauriPlugin<R> {
     Builder::new("ultronupdate")
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
-            _api.register_android_plugin("sk.openultron.app", "UpdatePlugin")?;
+            _api.register_android_plugin("com.ultron.phone", "UpdatePlugin")?;
             Ok(())
         })
         .build()
@@ -66,6 +77,7 @@ pub fn run() {
         .plugin(brain())
         .plugin(pilot())
         .plugin(command())
+        .plugin(notice())
         .plugin(update())
         .run(tauri::generate_context!())
         .expect("error while running Ultron");

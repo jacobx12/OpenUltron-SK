@@ -39,8 +39,7 @@ from urllib.parse import urlparse
 import httpx
 import numpy as np
 
-# Modified for live Slovak voice, speech recognition and tray labels.
-from ultron import first_run, slovak, voice_id
+from ultron import first_run, voice_id
 from ultron.core.paths import get_config_dir
 from ultron.server.browser_control import LINUX_BROWSERS
 
@@ -75,14 +74,10 @@ _DEFAULTS = {
     "pause_s": 1.1,
 }
 _HALLUCINATION = re.compile(
-    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay|"
-    r"ďakujem za sledovanie|dakujem za sledovanie|titulky.*)\W*$",
-    re.I,
+    r"^\W*(thank you|thanks for watching|you|bye|\.+|okay)\W*$", re.I
 )
 _STOP = re.compile(
-    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup|"
-    r"zastav|zruš|zrus|ticho|počkaj|pockaj|dosť|dost)\b\W*$",
-    re.I,
+    r"^\W*(stop|wait|enough|quiet|shut up|cancel|ruko|bas|chup)\b\W*$", re.I
 )
 # ponytail: speech-to-text spellings of "Ultron"; add more here if it misses you.
 _ULTRON = r"(ultron|ultrons|iron ?tron|iron throne|ultran|ultrin|altron|alltron|all tron|ul tron|ultra on|ultraon|old ron|ultrón)"
@@ -91,18 +86,6 @@ _WAKE_ANY = re.compile(
     r"\b" + _ULTRON + r"\b", re.I
 )  # detection: "Ultron" anywhere in the burst
 _STT_HINTS = "Ultron, bug bounty, recon, scope, findings, Telegram, Gmail, calendar, reminder, YouTube, Chrome."
-_STT_HINTS_SK = (
-    "Ultron, Telegram, Gmail, kalendár, pripomienka, YouTube, Chrome, "
-    "počasie, správy, hlasitosť, pilot."
-)
-
-
-def _stt_hints() -> str:
-    return _STT_HINTS_SK if _stt_language() == "sk" else _STT_HINTS
-
-
-def _yes_sir() -> str:
-    return "Áno, pane?" if _stt_language() == "sk" else "Yes, sir?"
 _VIRTUAL = re.compile(
     r"virtual|oculus|vad|stereo mix|sound mapper|hands-free|cable|voicemeeter", re.I
 )
@@ -207,49 +190,7 @@ def _uses_local_omniroute() -> bool:
 
 
 def _stt_language() -> str:
-    if slovak.choice():
-        return "sk"
     return os.environ.get("ULTRON_STT_LANGUAGE", "").strip().lower() or "en"
-
-
-# ULTRON_REPLY_LANGUAGE names -> language code, for the voice that reads the reply.
-_REPLY_LANGUAGE_NAMES = {
-    "slovak": "sk",
-    "slovenčina": "sk",
-    "slovencina": "sk",
-    "sk": "sk",
-    "english": "en",
-    "angličtina": "en",
-    "anglictina": "en",
-    "en": "en",
-    "hindi": "hi",
-    "hi": "hi",
-    "portuguese": "pt",
-    "brazilian portuguese": "pt",
-    "pt": "pt",
-    "spanish": "es",
-    "es": "es",
-    "italian": "it",
-    "it": "it",
-}
-
-
-def _reply_language_for(text: str) -> str | None:
-    """The language the reply to *text* will be in, as a plain code ('sk', 'en',
-    ...), for choosing the voice that reads it. The configured reply language
-    wins; otherwise Slovak/Hindi are told from the message itself (the two an
-    English voice mangles); anything else returns None and the voice module
-    detects from the reply text / falls back to its default."""
-    env = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip().lower()
-    if env in _REPLY_LANGUAGE_NAMES:
-        return _REPLY_LANGUAGE_NAMES[env]
-    from ultron import ultron_voice
-
-    if ultron_voice.is_hindi(text):
-        return "hi"
-    if ultron_voice.is_slovak(text):
-        return "sk"
-    return None
 
 
 def _omniroute_cmd() -> str | None:
@@ -368,13 +309,9 @@ def ensure_services() -> list[str]:
                 )
                 want_omni = False
     # Before the server, so the first reply already has a model to fall back to.
-    # Cloud-only (1.4.2): the local model is switched off on purpose, so
-    # Ollama is neither probed nor started, whatever the autostart says.
-    problem = None
-    if not first_run.cloud_only(first_run.read_keys()):
-        problem = ensure_ollama(
-            first_run.ollama_url(), bool(load_settings().get("ollama_autostart")), out
-        )
+    problem = ensure_ollama(
+        first_run.ollama_url(), bool(load_settings().get("ollama_autostart")), out
+    )
     if problem:
         problems.append(problem)
     port = _api_port()
@@ -539,24 +476,6 @@ def owner_voice(audio: np.ndarray) -> bool:
 # PortAudio is reset after a mic error; playback must not run while that happens.
 AUDIO_LOCK = threading.Lock()
 
-# espeak-ng voice names per reply language (the offline/private voice path).
-_ESPEAK_VOICES = {
-    "sk": "sk",
-    "sk-sk": "sk",
-    "en": "en",
-    "en-gb": "en-GB",
-    "en-us": "en-US",
-    "en-in": "en-IN",
-    "hi": "hi",
-    "hi-in": "hi",
-    "pt": "pt-BR",
-    "pt-br": "pt-BR",
-    "es": "es",
-    "es-es": "es",
-    "it": "it",
-    "it-it": "it",
-}
-
 
 def _words(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-z0-9']+", text.lower()) if len(w) > 2]
@@ -580,10 +499,6 @@ class Mouth:
 
     def __init__(self, settings: dict):
         self.s = settings
-        # The language of the reply being spoken (set by Brain.ask): the voice
-        # follows it — a Slovak reply gets a Slovak voice, an English one an
-        # English one. None = let the voice module detect/decide.
-        self.lang: str | None = None
         self.q: queue.Queue[tuple[int, str]] = queue.Queue()
         # Sentences are synthesized one ahead of playback, so there's no gap between them.
         self.ready: queue.Queue[tuple[int, str, object]] = queue.Queue()
@@ -625,12 +540,7 @@ class Mouth:
     def _edge(self, text: str) -> np.ndarray | None:
         from ultron import ultron_voice
 
-        selected = slovak.choice()
-        if selected:
-            return slovak.speak(text, selected)
-        return ultron_voice.synth(
-            text, self.s.get("voice") or None, lang=getattr(self, "lang", None)
-        )
+        return ultron_voice.synth(text, self.s.get("voice") or None)
 
     def _local(self, text: str, gen: int) -> None:
         if not IS_WIN:
@@ -638,15 +548,8 @@ class Mouth:
             if not espeak:
                 log.warning("No offline voice: install espeak-ng")
                 return
-            # The offline voice follows the reply's language too, when it can.
-            cmd = [espeak]
-            voice = _ESPEAK_VOICES.get(
-                (getattr(self, "lang", None) or "").replace("_", "-").lower()
-            )
-            if voice:
-                cmd += ["-v", voice]
             # text on stdin, so a reply starting with "-" is never read as a flag
-            p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+            p = subprocess.Popen([espeak], stdin=subprocess.PIPE)
             p.stdin.write(text.encode())
             p.stdin.close()
             while p.poll() is None:
@@ -659,14 +562,6 @@ class Mouth:
 
         if self._sapi is None:
             self._sapi = comtypes.client.CreateObject("SAPI.SpVoice")
-            self._default_voice = self._sapi.Voice
-        if slovak.choice():
-            for voice in self._sapi.GetVoices():
-                if "41b" in voice.GetAttribute("Language").lower().split(";"):
-                    self._sapi.Voice = voice
-                    break
-        else:
-            self._sapi.Voice = self._default_voice
         self._sapi.Speak(text, 1)  # async
         while gen == self.gen and not self._sapi.WaitUntilDone(100):
             pass
@@ -677,12 +572,7 @@ class Mouth:
             if gen != self.gen:
                 continue
             audio = None
-            if self.s["private_voice"] and slovak.choice():
-                try:
-                    audio = slovak.offline(text)
-                except Exception:
-                    log.warning("Slovak offline voice unavailable; using system voice")
-            elif not self.s["private_voice"]:
+            if not self.s["private_voice"]:
                 try:
                     audio = self._edge(text)
                 except Exception as exc:
@@ -738,52 +628,6 @@ def _persona(text: str) -> str:
     return text
 
 
-# A status frame in the reply stream: ASCII record separator, one JSON line —
-# the same format the server's event_frame writes and the HUD reads.
-EVENT_MARK = "\x1e"
-
-
-def _frames(text: str, state: dict) -> tuple[str, bool]:
-    """Strip event frames from one piece of the reply stream.
-
-    *state* carries the running speak flag ("speak", default True) and a
-    held partial frame ("buf") across pieces, since a frame can be split
-    between two stream chunks. Returns (the clean text, the speak flag as
-    it stands after this piece). A {"type": "voice", "speak": ...} frame
-    flips the flag; other frames are dropped silently. Text without any
-    frame passes through unchanged.
-    """
-    buf = state.get("buf", "") + text
-    speak = state.get("speak", True)
-    out: list[str] = []
-    while True:
-        i = buf.find(EVENT_MARK)
-        if i < 0:
-            out.append(buf)
-            buf = ""
-            break
-        out.append(buf[:i])
-        rest = buf[i + 1 :]
-        j = rest.find("\n")
-        if j < 0:  # the frame is not complete yet: hold it for the next piece
-            buf = EVENT_MARK + rest
-            break
-        line, buf = rest[:j], rest[j + 1 :]
-        try:
-            event = json.loads(line)
-        except ValueError:
-            event = None
-        if (
-            isinstance(event, dict)
-            and event.get("type") == "voice"
-            and "speak" in event
-        ):
-            speak = bool(event["speak"])
-    state["buf"] = buf
-    state["speak"] = speak
-    return "".join(out), speak
-
-
 class Brain:
     SYSTEM = (
         "You are Ultron, the user's personal AI assistant, created by your creator. Address the user as 'sir'. "
@@ -797,19 +641,12 @@ class Brain:
 
     @classmethod
     def system_prompt(cls) -> str:
-        if slovak.choice():
-            return ("You are Ultron, a concise personal voice assistant. Always reply in natural Slovak with diacritics. "
-                    "Use one to three short sentences, no English forms of address or markdown.")
         reply_language = os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip()
         if not reply_language:
             return cls.SYSTEM
         return f"{cls.SYSTEM} Always reply in {reply_language}, whatever language the request is in."
 
     def ask(self, text: str, on_text=None) -> str:
-        # The reply mirrors this message's language, so the voice that reads
-        # it must follow it too (a hand-picked voice still wins for its own
-        # language — see ultron_voice.voice_for).
-        self.mouth.lang = _reply_language_for(text)
         self.history.append({"role": "user", "content": text})
         messages = [
             {"role": "system", "content": self.system_prompt()},
@@ -820,12 +657,8 @@ class Brain:
             },
             *self.history[-12:],
         ]
-        if slovak.choice():
-            messages[1:3] = []
         gen = self.mouth.gen
         full = pending = ""
-        frames: dict = {"speak": True, "buf": ""}
-        speak = True
         try:
             with httpx.stream(
                 "POST",
@@ -835,37 +668,22 @@ class Brain:
                     "conversation_id": "desktop",
                     "messages": messages,
                     "spoken": True,
-                    "events": True,
                 },
             ) as r:
                 r.raise_for_status()
                 for delta in r.iter_text():
                     if gen != self.mouth.gen:  # interrupted
                         break
-                    delta, speak = _frames(delta, frames)
                     full += delta
                     pending += delta
-                    if not speak:  # a muted run: the text stays, the voice doesn't
-                        pending = ""
-                        continue
                     while m := re.match(r"^([\s\S]*?[.!?…।])(\s+)", pending):
                         self.mouth.say(_persona(m.group(1)))
                         pending = pending[m.end() :]
-                if frames["buf"].startswith(EVENT_MARK):
-                    # a last frame arrived without its newline: complete it
-                    delta, speak = _frames("\n", frames)
-                    full += delta
-                    pending = pending + delta if speak else ""
         except Exception as exc:
             log.warning("Brain request failed: %s", exc)
-            full = full or (
-                "Prepáčte, pane, momentálne sa neviem spojiť so svojím mozgom."
-                if os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip().lower()
-                in ("slovak", "slovenčina", "slovencina", "sk")
-                else "Sorry sir, I can't reach my brain right now."
-            )
-            pending = pending or (full if speak else "")
-        if gen == self.mouth.gen and speak:
+            full = full or "Sorry sir, I can't reach my brain right now."
+            pending = pending or full
+        if gen == self.mouth.gen:
             self.mouth.say(_persona(pending))
         # History goes back to the cloud, so it keeps "my creator" (no name).
         self.history.append({"role": "assistant", "content": full.strip()})
@@ -922,66 +740,13 @@ def list_mics() -> list[str]:
 
 # "Learn my voice" opens the voice setup in the window (recording there, never by ear:
 # by ear it learned Ultron's own prompts). The server answers it and "forget my voice".
-_LEARN = re.compile(
-    r"\b(learn|train on|record|set up|remember) my voice\b|"
-    r"\b(nauč sa|nauc sa|zapamätaj si|zapamataj si|nastav) (môj|moj) hlas\b",
-    re.I,
-)
-
-
-# -- duplicate input guard -----------------------------------------------------
-
-# One spoken sentence can reach the brain more than once: the wake-burst path
-# and the follow-up path transcribe overlapping audio, Whisper can repeat a
-# segment, and the tail of an utterance is still in the mic buffer when the
-# follow-up window reopens — and nothing anywhere deduplicated the result, so
-# the same question was answered (and spoken) two, three, four times in a row.
-# The guard sits at the single choke point every heard sentence passes through
-# (Ears._hear, right before Brain.ask is dispatched).
-DEDUP_WINDOW_S = 8.0
-
-
-def _normalize_heard(text: str) -> str:
-    """A heard sentence reduced to what makes it 'the same sentence': case,
-    punctuation and extra spaces gone, wake prefix stripped."""
-    text = _WAKE_PREFIX.sub("", text or "")
-    return " ".join(re.findall(r"[^\W_]+", text.lower(), re.UNICODE))
-
-
-class DuplicateFilter:
-    """Accepts a heard sentence once per short window.
-
-    The same normalized sentence inside DEDUP_WINDOW_S of its last acceptance
-    is a duplicate delivery, not the user asking again; after the window it
-    passes again (a legitimately repeated question still gets its answer).
-    While Ultron itself is speaking, a repeat of the last accepted sentence
-    is dropped regardless of the window: it can only be the same exchange
-    coming back, never a new one the user means to queue behind the answer.
-    """
-
-    def __init__(self, window_s: float = DEDUP_WINDOW_S):
-        self.window_s = window_s
-        self._last_text = ""
-        self._last_at = 0.0
-
-    def accept(self, text: str, speaking: bool = False, now: float | None = None) -> bool:
-        norm = _normalize_heard(text)
-        if not norm:
-            return False
-        now = time.time() if now is None else now
-        if norm == self._last_text and (
-            speaking or now - self._last_at < self.window_s
-        ):
-            return False
-        self._last_text, self._last_at = norm, now
-        return True
+_LEARN = re.compile(r"\b(learn|train on|record|set up|remember) my voice\b", re.I)
 
 
 class Ears:
     def __init__(self, app: UltronApp):
         self.app = app
         self.restart = threading.Event()
-        self._heard_filter = DuplicateFilter()
 
     def _models(self):
         from faster_whisper import WhisperModel
@@ -990,7 +755,7 @@ class Ears:
         # first moment of every burst of speech (~0.3 s on an idle CPU), then base.en hears the rest.
         wake = WhisperModel("tiny.en", device="cpu", compute_type="int8", cpu_threads=2)
         stt = WhisperModel(
-            slovak.stt_model(),
+            os.environ.get("ULTRON_DESKTOP_STT", "base.en"),
             device="cpu",
             compute_type="int8",
         )
@@ -1012,7 +777,6 @@ class Ears:
     def run(self) -> None:
         import sounddevice as sd
 
-        loaded = slovak.stt_model()
         wake, stt = self._models()
         log.info("Ears ready")
         voice_id.ensure_model()  # first start: fetch it now, for the voice setup
@@ -1020,10 +784,6 @@ class Ears:
             self.restart.clear()
             dev = pick_mic(self.app.s["mic"])
             try:
-                wanted = slovak.stt_model()
-                if wanted != loaded:
-                    wake, stt = self._models()
-                    loaded = wanted
                 with sd.InputStream(
                     samplerate=SR,
                     channels=1,
@@ -1139,7 +899,7 @@ class Ears:
             if not voiced and time.time() - start > 5:
                 self.app.set_state("idle")
                 if wake_word:
-                    self.app.mouth.say(_yes_sir())
+                    self.app.mouth.say("Yes, sir?")
                     self.app.conversing = True
                 return
         audio = np.concatenate(frames).astype(np.float32) / 32768.0
@@ -1151,7 +911,7 @@ class Ears:
             language=_stt_language(),
             beam_size=5,
             vad_filter=True,
-            initial_prompt=_stt_hints(),
+            initial_prompt=_STT_HINTS,
             hotwords=os.environ.get("ULTRON_STT_HOTWORDS", "").strip() or None,
         )
         text = " ".join(seg.text for seg in segs).strip()
@@ -1159,7 +919,7 @@ class Ears:
         log.info("Heard: %s", text[:200])
         if not text or _HALLUCINATION.match(text):
             if wake_word:
-                self.app.mouth.say(_yes_sir())
+                self.app.mouth.say("Yes, sir?")
                 self.app.conversing = True
             return
         if not owner_voice(audio):
@@ -1170,15 +930,9 @@ class Ears:
         if self.app.mouth.echo(text):
             log.info("Ignored: Ultron's own voice")
             return
-        if _STOP.match(text) or (slovak.choice() and re.fullmatch(r"(zastav|stačí|prestaň|ticho)[.!]?", text, re.I)):
+        if _STOP.match(text):
             self.app.mouth.stop()
             self.app.conversing = False
-            return
-        if not self._heard_filter.accept(
-            text, speaking=getattr(self.app.mouth, "speaking", False)
-        ):
-            log.info("Ignored: the same sentence again (duplicate delivery)")
-            self.app.set_state("idle")
             return
         self.app.conversing = True
         threading.Thread(target=self.app.brain.ask, args=(text,), daemon=True).start()
@@ -1273,17 +1027,17 @@ def _release_hud_launch_guard(handle: int) -> None:
         _HUD_LAUNCH_LOCK.release()
 
 
-def open_hud() -> None:
+def open_hud() -> threading.Thread | None:
     """Open the HUD in its own app window (no tabs, no address bar) once the web server
     is up, or bring the one already open to the front."""
     if _focus_hud():
-        return
+        return None
     # shortcut: Linux can't raise the open HUD (Wayland forbids it), so it just stays put.
     if _HUD_PROC and _HUD_PROC[0].poll() is None:
-        return
+        return None
     guard = _acquire_hud_launch_guard()
     if guard is None:
-        return
+        return None
 
     def go():
         try:
@@ -1318,10 +1072,12 @@ def open_hud() -> None:
             _release_hud_launch_guard(guard)
 
     try:
-        threading.Thread(target=go, daemon=True, name="ultron-open-hud").start()
+        worker = threading.Thread(target=go, daemon=True, name="ultron-open-hud")
+        worker.start()
     except BaseException:
         _release_hud_launch_guard(guard)
         raise
+    return worker
 
 
 _HUD_RECT: list[int] = []  # where the HUD window was before it floated
@@ -1495,10 +1251,6 @@ class Widget:
         if IS_WIN:  # Pilot (and its pill) is Windows-only for now
             self._pill_init(tk, sw)
         self.menu = tk.Menu(self.win, tearoff=0)
-        def localize_menu():
-            self.menu.entryconfigure(0, label=slovak.label("Open Ultron"))
-            self.menu.entryconfigure(1, label=slovak.label("Hide this widget"))
-        self.menu.configure(postcommand=localize_menu)
         self.menu.add_command(label="Open Ultron", command=open_hud)
         self.menu.add_command(label="Hide this widget", command=app.toggle_widget)
         for ev, fn in (
@@ -1645,7 +1397,6 @@ class UltronApp:
     }
 
     def __init__(self):
-        self._sk_voice = slovak.choice()
         self.started = time.time()
         self.s = load_settings()
         self.mouth = Mouth(self.s)
@@ -1685,9 +1436,6 @@ class UltronApp:
             return
         tip = self.TIPS.get(self.state or "starting", "Ultron")
         word = self.MODES.get(self.mode)
-        tip = slovak.label(tip)
-        if word:
-            word = slovak.label(word)
         self.icon.title = f"{tip} · {word}" if word else tip
 
     def _read_mode(self) -> None:
@@ -1710,13 +1458,6 @@ class UltronApp:
                 d = client.get(
                     f"{API}/v1/ultron/events", params={"client": "desktop"}, timeout=5
                 ).json()
-                current_voice = slovak.choice()
-                if current_voice != self._sk_voice:
-                    self._sk_voice = current_voice
-                    self.ears.restart.set()
-                    if self.icon is not None:
-                        self.icon.menu = self.menu()
-                        self._retitle()
                 self.hud_listening = bool(d.get("hud_listening"))
                 vision = bool(d.get("vision_on"))
                 float_hud(vision and bool(d.get("vision_mini")))
@@ -1794,51 +1535,51 @@ class UltronApp:
             for n in list_mics()
         ]
         return pystray.Menu(
-            Item(slovak.label("Open Ultron"), lambda *_: open_hud(), default=True),
+            Item("Open Ultron", lambda *_: open_hud(), default=True),
             Item(
-                slovak.label("Floating widget"),
+                "Floating widget",
                 lambda *_: self.toggle_widget(),
                 checked=lambda _i: self.s.get("widget", True),
             ),
             Item(
-                slovak.label('Listening ("Ultron")'),
+                'Listening ("Ultron")',
                 self._toggle("listening"),
                 checked=lambda _i: self.s["listening"],
             ),
             Item(
-                slovak.label("Private voice (offline, robotic)"),
+                "Private voice (offline, robotic)",
                 self._toggle("private_voice"),
                 checked=lambda _i: self.s["private_voice"],
             ),
             Item(
-                lambda _i: f"{slovak.label('Brain')}: {slovak.label(self.MODES.get(self.mode, 'checking…'))}",
+                lambda _i: f"Brain: {self.MODES.get(self.mode, 'checking…')}",
                 lambda *_: None,
                 enabled=False,
             ),
-            Item(slovak.label("Microphone"), pystray.Menu(*mics)),
+            Item("Microphone", pystray.Menu(*mics)),
             Item(
-                slovak.label("Start with Windows") if IS_WIN else slovak.label("Start at login"),
+                "Start with Windows" if IS_WIN else "Start at login",
                 lambda *_: set_autostart(not autostart_on()),
                 checked=lambda _i: autostart_on(),
             ),
             Item(
-                slovak.label("Start Ollama with Ultron"),
+                "Start Ollama with Ultron",
                 lambda *_: self._toggle_ollama(),
                 checked=lambda _i: bool(self.s.get("ollama_autostart", False)),
             ),
             Item(
-                slovak.label("Pilot mode (I drive the PC)"),
+                "Pilot mode (I drive the PC)",
                 lambda *_: self._set_pilot(not self.pilot),
                 checked=lambda _i: bool(self.pilot),
             ),
             pystray.Menu.SEPARATOR,
             Item(
-                slovak.label("Support Ultron"),
+                "Support Ultron",
                 lambda *_: webbrowser.open(
                     "https://github.com/codeWithNitish01/OpenUltron#support-ultron"
                 ),
             ),
-            Item(slovak.label("Quit Ultron"), self.quit),
+            Item("Quit Ultron", self.quit),
         )
 
     def _toggle_ollama(self) -> None:
@@ -1898,7 +1639,7 @@ class UltronApp:
         self.set_state("idle")
         threading.Thread(target=self._events, daemon=True, name="ultron-events").start()
         threading.Thread(target=self.ears.run, daemon=True, name="ultron-ears").start()
-        self.mouth.say(slovak.label("Ultron online."))
+        self.mouth.say("Ultron online.")
 
     def run(self) -> None:
         import pystray
@@ -1979,8 +1720,11 @@ def main() -> None:
     # One copy only (a second one would answer every question twice).
     if already_running():
         if "--open" in sys.argv:  # already running: the shortcut just opens the window
-            open_hud()
-            time.sleep(3)
+            load_env()
+            worker = open_hud()
+            if worker is not None:
+                # Keep the shortcut process alive while its daemon opens the HUD.
+                worker.join(timeout=15)
         return
     try:  # draw the orb at real pixels (sharp) instead of letting Windows stretch it
         ctypes.windll.shcore.SetProcessDpiAwareness(2)

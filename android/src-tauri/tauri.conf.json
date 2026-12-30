@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Ultron",
-  "version": "1.0.11-sk.1",
-  "identifier": "sk.openultron.app",
+  "version": "1.0.12",
+  "identifier": "com.ultron.phone",
   "build": {
     "frontendDist": "../../frontend/dist",
     "devUrl": "http://localhost:5174"

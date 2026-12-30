@@ -1,1 +1,0 @@
-{"default":{"identifier":"default","description":"The Ultron HUD: core APIs and the phone own plugins","local":true,"windows":["main"],"permissions":["core:default","ultronvoice:default","ultronbrain:default","ultronpilot:default","ultroncommand:default","ultronupdate:default"]}}

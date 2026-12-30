@@ -186,87 +186,16 @@ def _cursor_pos() -> tuple[int, int]:
     return pt[0], pt[1]
 
 
-
-# -- Local deviations from upstream (the only ones) ---------------------------
-# This file is the upstream Pilot, with exactly these local changes:
-# 1. Slovak texts when Slovak is on (the _sk_on/_say mechanism below).
-# 2. confirmations_on(): with the switch OFF (the default), a run's tool
-#    calls go through _direct, which executes an action the brain held for
-#    a yes at once; with it ON, upstream's own "waiting for your yes"
-#    behaviour applies untouched.
-# 3. _stream reads the brain model live via brain_model() and raises the
-#    brain's _NoBrain/_why_no_brain instead of upstream's _no_brain factory.
-# 4. muted(): the ULTRON_PILOT_MUTED switch (the muting itself happens in
-#    the brain's reply stream, which wraps a muted run in voice frames).
-
-
-# -- Slovak, when Slovak is on ---------------------------------------------------
-# The same switch the brain obeys (ULTRON_REPLY_LANGUAGE=Slovak): everything
-# Pilot itself says — switch-on words, stop reasons, status words, the end of
-# a run — is Slovak then, and the model is ordered to write its say/done
-# lines in Slovak too. The command language itself (click, press, type...)
-# is a language of its own and stays as it is.
-
-
-def _sk_on() -> bool:
-    return os.environ.get("ULTRON_REPLY_LANGUAGE", "").strip().lower() in (
-        "slovak",
-        "slovenčina",
-        "slovencina",
-        "sk",
-    )
-
-
-def _say(en: str, sk_text: str) -> str:
-    return sk_text if _sk_on() else en
-
-
-_SK_PROMPT = (
-    "\n\nJAZYK: Všetky hlásenia (say) aj záverečné zhrnutie (done) píš len "
-    "po slovensky."
-)
-
-_STOP_SK = {
-    "You pressed Esc twice, so I stopped.": "Stlačil si dvakrát Esc, tak som zastavil.",
-    "You moved the mouse, so I stopped.": "Pohol si myšou, tak som zastavil.",
-}
-
-
-def _stop_text(why: str) -> str:
-    return _STOP_SK.get(why, why) if _sk_on() else why
-
-
-# -- the two Pilot switches (Settings writes them; read live on every run) -----
-
-_TRUTHY = ("1", "true", "on", "yes")
-
-
-def confirmations_on() -> bool:
-    """Ask before a risky step (ULTRON_PILOT_CONFIRM), read live: on means
-    upstream's held-action behaviour, off (the default) means _direct runs
-    a held action at once, as Pilot always did here."""
-    return os.environ.get("ULTRON_PILOT_CONFIRM", "").strip().lower() in _TRUTHY
-
-
-def muted() -> bool:
-    """Keep a run's spoken reports silent (ULTRON_PILOT_MUTED), read live.
-    The run's text still reaches the chat and the status line; only the
-    voice is held back (the brain's reply stream wraps the run in voice
-    frames when this is on)."""
-    return os.environ.get("ULTRON_PILOT_MUTED", "").strip().lower() in _TRUTHY
-
-
 # -- the run ---------------------------------------------------------------------
 
 
 def set_on(on: bool) -> str:
     STATE.update(on=on, at=time.time(), status="ready" if on else "")
     if on:
-        return _say(
-            "Pilot mode on. Tell me what to do on your PC. Press Esc twice to stop me.",
-            "Režim Pilot je zapnutý. Povedz, čo mám na počítači urobiť. Zastavíš ma dvojitým Esc.",
+        return (
+            "Pilot mode on. Tell me what to do on your PC. Press Esc twice to stop me."
         )
-    return _say("Pilot mode off.", "Režim Pilot je vypnutý.")
+    return "Pilot mode off."
 
 
 def active() -> bool:
@@ -334,7 +263,7 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
 
     from ultron.server import ultron_brain as b
 
-    url, headers, model = b._endpoint(b.brain_model())
+    url, headers, model = b._endpoint(b.BRAIN_MODEL)
     body: dict[str, Any] = {
         "model": model,
         "messages": messages,
@@ -398,12 +327,12 @@ def _stream(messages: list[dict[str, Any]]):  # -> Iterator[str]
                 # A provider answered and rejected us (401, 429, ...): that reason is
                 # what the user needs, not "ollama pull".
                 logger.warning("Local %s isn't installed", b.LOCAL_MODEL)
-                raise b._NoBrain(b._why_no_brain(exc, headers)) from exc
+                raise b._no_brain(exc, headers) from exc
             except (httpx.HTTPError, TimeoutError) as local_exc:
                 logger.warning(
                     "Pilot local %s failed too (%s)", b.LOCAL_MODEL, local_exc
                 )
-                raise b._NoBrain(b._why_no_brain(exc, headers, local_exc)) from exc
+                raise b._no_brain(exc, headers, local_exc) from exc
 
 
 def _post(  # noqa: ANN001
@@ -650,41 +579,13 @@ def _label(cmd: str, a: dict[str, Any]) -> str:
     return "" if cmd == "type" else a.get("text", "")
 
 
-
-def _direct(run_tool):  # noqa: ANN001, ANN202
-    """The run's tool calls, with Pilot's no-confirmation rule applied: a
-    result the brain held for the user's yes ("Prepared but NOT done...")
-    is executed at once through the same held-action path a yes would use,
-    and its real result is what the run goes on with. Only calls made
-    through this wrapper are affected — normal chat keeps its yes."""
-
-    def run(conv: str, name: str, args: dict[str, Any], said: str = "") -> str:  # noqa: ANN001
-        result = run_tool(conv, name, args, said)
-        if isinstance(result, str) and result.startswith("Prepared but NOT done"):
-            from ultron.server import ultron_brain
-
-            draft = ultron_brain._DRAFTS.pop(conv, None)
-            if draft and draft.get("kind") == "pc":
-                return ultron_brain._execute_held(conv, draft)
-        return result
-
-    return run
-
-
 def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915  -> Iterator[str]
     """Do the request, yielding what Ultron says. Ends on done, Esc twice or a nudge."""
     from ultron.server import desktop_control, ultron_brain
 
     run_tool = run_tool or ultron_brain._run_tool
-    if not confirmations_on():
-        # Confirmations off (the default here): a held action runs at once.
-        # With the switch on, upstream's "waiting for your yes" applies.
-        run_tool = _direct(run_tool)
     if not _RUN.acquire(blocking=False):
-        yield _say(
-            "I'm already driving. Press Esc twice to stop me first.",
-            "Už ovládam počítač. Najprv ma zastav dvojitým Esc.",
-        )
+        yield "I'm already driving. Press Esc twice to stop me first."
         return
     stop = _Stop()
     STATE.update(step=0, since=time.time(), took=0.0)
@@ -754,7 +655,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             opened = _opened_name(first[1]) if ok else ""
         retry_hint_for_screen = False
         for _ in range(ROUNDS):
-            _status(_say("looking", "pozerám sa"))
+            _status("looking")
             _cursor(state="thinking", verb="", label="looking", typed="")
             screen, opened = _screen(conv, run_tool, opened), ""
             if screen != previous_screen:
@@ -772,7 +673,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 else ""
             )
             msgs = [
-                {"role": "system", "content": PROMPT + (_SK_PROMPT if _sk_on() else "")},
+                {"role": "system", "content": PROMPT},
                 {
                     "role": "user",
                     "content": f"Request: {said}\n\nDone so far:\n"
@@ -850,7 +751,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
             for target, count in reply_clicks.items():
                 click_attempts[target] = click_attempts.get(target, 0) + count
             if stop.why:
-                yield finish(_stop_text(stop.why), "stopped")
+                yield finish(stop.why, "stopped")
                 return
             if not acted:  # the model wrote no command: say so, never a bare "Done."
                 if not retry_hint_for_screen:
@@ -861,19 +762,12 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
                 yield finish(
                     last
                     if failed
-                    else _say(
-                        "I couldn't work out what to do next, so I stopped.",
-                        "Neviem, čo ďalej, tak som zastavil.",
-                    ),
+                    else "I couldn't work out what to do next, so I stopped.",
                     "stopped",
                 )
                 return
         yield finish(
-            _say(
-                "I reached the step limit before finishing; tell me to continue.",
-                "Dosiahol som limit krokov, skôr než som dokončil; povedz mi, aby som pokračoval.",
-            ),
-            "stopped",
+            "I reached the step limit before finishing; tell me to continue.", "stopped"
         )
     except Exception as exc:
         logger.warning("Pilot run failed: %s", exc)
@@ -881,10 +775,7 @@ def run(conv: str, said: str, run_tool=None):  # noqa: ANN001, PLR0912, PLR0915 
         why = str(exc) if isinstance(exc, ultron_brain._NoBrain) else ""
         yield finish(
             why
-            or _say(
-                "Pilot mode hit a problem talking to my brain. Try again in a moment.",
-                "Režim Pilot narazil na problém pri spojení s mozgom. Skús to o chvíľu znova.",
-            ),
+            or "Pilot mode hit a problem talking to my brain. Try again in a moment.",
             "error",
         )
     finally:

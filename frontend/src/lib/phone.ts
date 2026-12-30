@@ -118,6 +118,17 @@ export const isSynced = (): boolean => !onPhone() || synced;
 /** Prefix for Ultron API calls: '' on the PC and in the web app, the PC's address in the synced Android app. */
 export const hub = (): string => (onNativePhone() && synced ? loadLink().address : '');
 
+/** The local model set on the PC (OMNIROUTE_LOCAL_FALLBACK), else `fallback` (#520). */
+export async function localModel(fallback: string): Promise<string> {
+  try {
+    const r = await fetch(`${hub()}/v1/ultron/diagnostics`, { headers: authHeaders() });
+    const name: unknown = r.ok && (await r.json()).local_model;
+    return typeof name === 'string' && name ? name : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 /** Is the PC reachable right now? Updates hub(). On sync, uploads queued chat. */
 export async function checkLink(): Promise<boolean> {
   if (!onPhone()) return true;
@@ -245,23 +256,21 @@ export type Cam = 'back' | 'front' | 'both';
 export function cameraCommand(said: string, now: Cam): Cam | 'on' | 'off' | null {
   const s = said
     .toLowerCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '') // Slovak diacritics: predná kamera -> predna kamera
     .replace(/[^a-z ]/g, ' ')
-    .replace(/\b(ultron|please|prosim|the|my|to|mode|rezim|now|teraz)\b/g, ' ')
+    .replace(/\b(ultron|please|the|my|to|mode|now)\b/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (/^(exit|close|stop|end|turn off|zavri|vypni|ukonci) (vision|cameras?|kameru|kamery)$/.test(s)) return 'off';
-  if (/^(flip|switch|change|otoc|prepni|zmen) (cameras?|kameru)$/.test(s)) return now === 'back' ? 'front' : 'back';
-  const m = s.match(/^(?:(?:open|start|turn on|switch|use|show|otvor|spusti|zapni|prepni|pouzi|ukaz) )?(back|rear|front|selfie|both|dual|zadna|zadnu|predna|prednu|obe|obidve) (?:cameras?|kamera|kameru|kamery)$/);
-  if (m) return /front|selfie|predn/.test(m[1]) ? 'front' : /both|dual|obe|obidve/.test(m[1]) ? 'both' : 'back';
-  return /^((open|start|turn on|otvor|spusti|zapni) (vision|camera|kameru)|vision)$/.test(s) ? 'on' : null;
+  if (/^(exit|close|stop|end|turn off) (vision|cameras?)$/.test(s)) return 'off';
+  if (/^(flip|switch|change) cameras?$/.test(s)) return now === 'back' ? 'front' : 'back';
+  const m = s.match(/^(?:(?:open|start|turn on|switch|use|show) )?(back|rear|front|selfie|both|dual) cameras?$/);
+  if (m) return /front|selfie/.test(m[1]) ? 'front' : /both|dual/.test(m[1]) ? 'both' : 'back';
+  return /^((open|start|turn on) (vision|camera)|vision)$/.test(s) ? 'on' : null;
 }
 
 /** "switch to humanoid", "can you change to your human form", "back to the orb": which look, or null. */
 export function lookCommand(said: string): 'orb' | 'humanoid' | null {
   const s = said
     .toLowerCase()
-    .normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/ऑर्ब|ओर्ब|और्ब|(ऑब|ओब|और|ऑफ)(?= मोड)/g, 'orb')
     .replace(/ह्यू?मै?नॉ?[^ ]*ड|होलोग्राम|इंसान(?= मोड)/g, 'humanoid')
     .replace(/मोड/g, 'mode')
@@ -272,11 +281,7 @@ export function lookCommand(said: string): 'orb' | 'humanoid' | null {
     // Speech recognition writes "orb" as one of these. Only before "mode", where they mean nothing else.
     .replace(/\b(orbs|ob|o b|obi|obe|or|ore|oar|arb|orp|aub|aur|org|orbit|off|of|all|op|herb|web|ball) (mode|mod|mood|form|look)\b/g, 'orb')
     .replace(/\bback to (the )?(orbs|ob|o b|obe|arb|orp|orbit)\b/g, 'orb')
-    // Slovak: "prepni na humanoida", "humanoid rezim", "spat na orb" (diacritics already stripped above)
-    .replace(/\b(humanoida|humanoidovi|hologram)\b/g, 'humanoid')
-    .replace(/\b(rezim|mod|vyzor|podoba)\b/g, 'mode')
-    .replace(/\b(spat|zase|znova) na (orb|humanoid)\b/g, 'back to $2')
-    .replace(/^\s*((ultron|please|prosim|hey|hej|ok|okay) )*((can|could|will|would) you |mozes )?/, '');
+    .replace(/^\s*((ultron|please|hey|ok|okay) )*((can|could|will|would) you )?/, '');
   // A short request that names the look. Questions and jobs about it go to the AI.
   if (s.length > 70 || !/\b(humanoid|orb)\b/.test(s)) return null;
   if (/\b(what|why|how|who|when|is|are|does|do|did|explain|tell|about|search|find|play|message|send|call|write|rewrite|draw|picture|photo|video|buy|remind|remember|news|google|youtube|open the camera)\b/.test(s)) return null;
@@ -289,7 +294,6 @@ export const askedLook = (reply: string): 'orb' | 'humanoid' | null => {
   return m ? ((m[1] ?? m[2] ?? m[3]).toLowerCase() as 'orb' | 'humanoid') : null;
 };
 export const LOOK_SAID = { orb: 'Back to the orb.', humanoid: 'Switching to my humanoid form.' };
-export const LOOK_SAID_SK = { orb: 'Späť na orb.', humanoid: 'Prepínam sa do humanoidnej podoby.' };
 
 type Msg = { role: string; content: string };
 /** Standalone phone: put the camera picture into the last question (OpenAI image format). */

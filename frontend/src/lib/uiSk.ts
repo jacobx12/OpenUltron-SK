@@ -56,6 +56,8 @@ export const SK_UI: Record<string, string> = {
   "Pull": "Stiahnuť",
   "Save": "Uložiť",
   "Send": "Odoslať",
+  "Send it": "Odošli to",
+  "Don’t send": "Neodosielaj",
   "Show": "Zobraziť",
   "Skip": "Preskočiť",
   "Step": "Krok",

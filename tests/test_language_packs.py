@@ -104,41 +104,7 @@ def test_the_hindi_voice_and_detection_come_from_the_pack():
 def test_the_tools_check_the_words_from_the_packs(tool, args, refusal):
     assert assistant_tools.run(tool, args, said="open my mail") == refusal
 
-
-def test_the_slovak_pack_and_voice():
-    pack = languages.get("sk")
-    assert pack["name"] == "Slovenčina"
-    assert pack["tts_voice"] == "sk-SK-LukasNeural"
-    assert ultron_voice.SLOVAK_VOICE == "sk-SK-LukasNeural"
-    assert ultron_voice.is_slovak("Aké je dnes počasie v Bratislave?")
-    assert ultron_voice.is_slovak("zapni baterku a nastav hlasitost na 40")
-    assert not ultron_voice.is_slovak("Open my email and read the latest message.")
-    assert not ultron_voice.is_slovak(
-        "The news from Rimavská Sobota is in your inbox today."
-    )
-
-
 @pytest.mark.parametrize("said", ["nie", "zruš", "zrus", "zastav", "neposielaj to"])
 def test_slovak_no_phrases_refuse(said):
     assert ultron_brain._NO.match(said)
 
-
-def test_slovak_instant_commands(monkeypatch):
-    monkeypatch.setattr(
-        ultron_brain,
-        "_run_tool",
-        lambda conv, name, args, said: f"{name} {args}",
-    )
-    assert "set_volume" in ultron_brain._instant("t", "nastav hlasitosť na 40")
-    assert "set_volume" in ultron_brain._instant("t", "hlasitost na 40")
-    assert "volume_up" in ultron_brain._instant("t", "hlasnejšie")
-    assert "volume_down" in ultron_brain._instant("t", "tichsie")
-    assert "set_brightness" in ultron_brain._instant("t", "nastav jas na 70")
-    assert "next" in ultron_brain._instant("t", "ďalšia skladba")
-    assert "previous" in ultron_brain._instant("t", "predchadzajuca skladba")
-    assert "lock_pc" in ultron_brain._instant("t", "zamkni počítač")
-    assert ultron_brain._instant("t", "koľko je hodín").startswith("Je ")
-    # English instant commands are unchanged.
-    assert "set_volume" in ultron_brain._instant("t", "set volume to 40")
-    # A longer Slovak sentence still goes to the model, not an instant guess.
-    assert ultron_brain._instant("t", "otvor dvere a povedz mi vtip") is None

@@ -6,9 +6,10 @@ export type Notes = { version: string; items: [title: string, text: string][] };
 
 export const NOTES: Notes[] = [
   {
-    version: '1.0.11-sk.1',
+    version: '1.0.12',
     items: [
-      ['Naša verzia na najnovšom kóde 1.0.11', 'Slovenský build na najnovšom OpenUltrone: uložené rozhovory, každý s vlastným kontextom, opravená história chatu a po novom aj taliančina v origináli — slovenčina zostáva všade vrátane celého rozhrania. Pilot má všetko z predošlej verzie: ťahanie prvkov (drag), tvrdý stop na prihlasovacích a CAPTCHA obrazovkách, fotkové videnie obrazovky ako zálohu a slovenské zapnutie „ovládaj telefón“ alebo „zapni pilota“.'],
+      ['Saved chats', 'Open the chat at the top right to start a new one, switch, rename or delete. Each chat remembers only itself.'],
+      ['Better alarms', '“Wake me at 5.30 pm” works, and the time stays right when the clocks change.'],
     ],
   },
   {

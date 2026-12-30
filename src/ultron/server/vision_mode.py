@@ -45,13 +45,6 @@ CLOUD = [
     ),
 ]
 
-# Said when no vision model can answer: the local model is switched off in
-# the brain chain and no cloud vision model answered (or none is set).
-NO_LOCAL_VISION_TEXT = (
-    "Čítanie obrazovky nemá dostupný model: lokálny model je vypnutý "
-    "a cloud vision model neodpovedal alebo nie je nastavený."
-)
-
 PROMPT = (
     "You are the eyes of a voice assistant, looking through the user's webcam. "
     'The user said: "{q}". Answer what they asked from the image, directly. '
@@ -80,46 +73,24 @@ DOWN_FOR = (
 )
 
 
-def configured_vision() -> tuple[str, str, str] | None:
-    """The user's own vision pick (Settings → AI and connection: the
-    ULTRON_VISION_PROVIDER + ULTRON_VISION_CLOUD_MODEL pair), shaped like a
-    CLOUD entry — (base URL, key name, model) — or None when it isn't set.
-    The key is the provider's own, the one the brain settings already hold;
-    there is no second key for vision."""
-    provider = os.environ.get("ULTRON_VISION_PROVIDER", "").strip().lower()
-    model = os.environ.get("ULTRON_VISION_CLOUD_MODEL", "").strip()
-    if not provider or not model:
-        return None
-    from ultron.server.ultron_brain import PROVIDERS
-
-    if provider not in PROVIDERS:
-        return None
-    base, key_name, _default = PROVIDERS[provider]
-    if provider == "custom":
-        base = os.environ.get("ULTRON_API_BASE", "") or base
-    if not base:
-        return None
-    return base, key_name, model
-
-
 def look(
-    image: str, question: str, prompt: str = "", local: bool = True, prefer: str = ""
+    image: str,
+    question: str,
+    prompt: str = "",
+    local: bool = True,
+    prefer: str = "",
 ) -> str:
-    """What the camera shows, answering the question. Cloud first, then local.
-    *prompt* replaces the webcam prompt (desktop pointing); *local* = False skips
-    the small local model, which can't point; *prefer* tries that model first.
-    A vision model the user configured in Settings goes before the built-in
-    list; unset, the list rules exactly as it always did."""
+    """Answer a question about the image, trying cloud before local.
+
+    *prompt* replaces the webcam prompt; *local* skips the local model when false;
+    *prefer* tries the named cloud model first.
+    """
     from ultron.server.cloud_router import _load_keys
 
     b64 = jpeg_b64(image)
     text = prompt or PROMPT.format(q=question.strip()[:400] or "What do you see?")
     keys = _load_keys()
-    entries = sorted(CLOUD, key=lambda c: prefer not in c[2])
-    configured = configured_vision()
-    if configured is not None:
-        entries = [configured, *entries]
-    for base, key_name, model in entries:
+    for base, key_name, model in sorted(CLOUD, key=lambda c: prefer not in c[2]):
         key = keys.get(key_name) or os.environ.get(key_name)
         if not key or time.time() - _DOWN.get(model, 0) < DOWN_FOR:
             continue
@@ -157,22 +128,13 @@ def look(
             logger.warning("Vision %s failed: %s", model, type(exc).__name__)
     if not local:
         return ""
-    from ultron.server import ultron_brain
-
-    if not ultron_brain.local_slot_enabled():
-        # The local brain is switched off or removed from the chain: the
-        # Ollama backup is not Ultron's to use any more (PC 1.4.2). Say so
-        # honestly instead of silently calling localhost:11434 — in
-        # cloud-only mode a cloud vision model was already tried above,
-        # and without one there is simply no model that can read the image.
-        return NO_LOCAL_VISION_TEXT
-    from ultron.server.assistant_tools import LOCAL_URL, VISION_KEEP, vision_model
+    from ultron.server.assistant_tools import LOCAL_URL, VISION_KEEP, VISION_MODEL
 
     r = httpx.post(
         f"{LOCAL_URL}/api/chat",
         timeout=180,
         json={
-            "model": vision_model(),
+            "model": VISION_MODEL,
             "stream": False,
             "think": False,
             "keep_alive": VISION_KEEP,
